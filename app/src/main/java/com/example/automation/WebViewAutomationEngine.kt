@@ -8509,6 +8509,45 @@ class WebViewAutomationEngine(
         return false
     }
 
+    private suspend fun hasOopsErrorDialog(): Boolean {
+        val res = evalJsJson(
+            """
+            (function() {
+              var body = ((document.body && document.body.innerText) || '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').toLowerCase();
+              var dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'));
+              var dialogText = dialogs.map(function(d) { return (d.innerText || '').toLowerCase(); }).join(' ');
+              var src = dialogText || body;
+              var hasOops = src.includes('something went wrong') ||
+                (src.includes('oops!') && (src.includes('try again') || src.includes('working on getting this fixed'))) ||
+                src.includes('we couldn\'t update your contact') ||
+                src.includes('couldn\'t add that email') ||
+                src.includes('please enter a valid email');
+              return JSON.stringify({ oops: hasOops });
+            })();
+            """.trimIndent()
+        )
+        return res?.optBoolean("oops") == true
+    }
+
+    private suspend fun dismissOopsErrorDialogIfPresent(): Boolean {
+        if (!hasOopsErrorDialog()) return false
+        val dialogOkTargets = listOf(
+            "[role=\"dialog\"] button",
+            "[aria-modal=\"true\"] button",
+            "OK",
+            "Ok",
+            "Close"
+        )
+        val res = runCatching { clickElement(dialogOkTargets, 750L) }.getOrNull()
+        waitTick(140L)
+        if (hasOopsErrorDialog() && res != null) {
+            val fresh = measureElementCenter(dialogOkTargets)?.takeIf { it.optBoolean("ok") } ?: res
+            tapWebViewVerifiedTarget(fresh)
+            waitTick(150L)
+        }
+        return true
+    }
+
     private suspend fun runMetaOtpStep(
         ctx: CycleContext,
         onStepChanged: (AutomationStep) -> Unit,
@@ -8522,6 +8561,12 @@ class WebViewAutomationEngine(
             }
             val (limited, reason) = detectRateLimitOrBlock()
             if (limited) throw IllegalStateException("Rate limit detected ($reason)")
+
+            if (dismissOopsErrorDialogIfPresent()) {
+                onLog("Dismissed 'Oops! Something went wrong' dialog on Meta — retrying contact/OTP step...", false)
+                waitTick(160L)
+                continue
+            }
 
             if (isWaitlistVisible()) {
                 ctx.metaOtpRequested = false
@@ -8546,31 +8591,79 @@ class WebViewAutomationEngine(
                     waitTick(250L)
                 }
                 if (isEditEmailInputVisible() && !ctx.swappedToTempMail) {
-                    onLog("Edit mobile number or email detected — generating @${TempMailClient.LLSZ_DOMAIN} Temp Mail...", false)
-                    val llszSession = tempMailClient.generateLlszPreferredEmail { isStopped }
-                    ctx.tempMailSwapEmail = llszSession.email
-                    ctx.email = llszSession.email
-                    ctx.token = llszSession.token
-                    ctx.museEmail = llszSession.email
-                    ctx.museToken = llszSession.token
+                    var updatedSession: TempMailSession? = null
+                    var preIdsSnapshot: Set<String> = emptySet()
+                    var rejectedByOops = false
+
+                    for (attempt in 0 until 3) {
+                        checkNotStopped()
+                        dismissOopsErrorDialogIfPresent()
+                        val preferMailTm = (attempt % 2 == 1)
+                        onLog(
+                            if (attempt == 0) {
+                                "Edit mobile number or email detected — fetching real TempMail via API..."
+                            } else {
+                                "Retrying Edit contact with another real TempMail provider (attempt ${attempt + 1}/3)..."
+                            },
+                            false
+                        )
+                        val realSession = tempMailClient.generateRealTempMail(preferMailTm = preferMailTm) { isStopped }
+                        val preIds = runCatching {
+                            tempMailClient.getInboxMailIds(realSession.email, realSession.token) { isStopped }.toSet()
+                        }.getOrDefault(emptySet())
+
+                        fillInput(EMAIL_INPUT_SELECTORS, realSession.email)
+                        waitTick(140L)
+                        val submitEditTargets = listOf("Continue", "Save", "Update", "Send code", "Next", "button[type=\"submit\"]")
+                        val editRes = runCatching { clickElement(submitEditTargets, 1_100L) }.getOrNull()
+                        waitTick(300L)
+                        if (editRes != null && isEditEmailInputVisible() && !hasOopsErrorDialog()) {
+                            val fresh = measureElementCenter(submitEditTargets)?.takeIf { it.optBoolean("ok") } ?: editRes
+                            tapWebViewVerifiedTarget(fresh)
+                            waitTick(260L)
+                        }
+
+                        // Wait briefly for Meta either to pop up "Oops!" error modal or accept and move on
+                        rejectedByOops = false
+                        val settleEnd = System.currentTimeMillis() + 900L
+                        while (System.currentTimeMillis() < settleEnd) {
+                            if (hasOopsErrorDialog()) {
+                                rejectedByOops = true
+                                break
+                            }
+                            if (isMetaOtpInputPresent() || !isEditEmailInputVisible()) {
+                                break
+                            }
+                            waitTick(140L)
+                        }
+
+                        if (rejectedByOops) {
+                            onLog("Meta showed 'Oops! Something went wrong' for ${realSession.email} — dismissing OK and switching TempMail...", false)
+                            dismissOopsErrorDialogIfPresent()
+                            waitTick(160L)
+                            continue
+                        }
+
+                        updatedSession = realSession
+                        preIdsSnapshot = preIds
+                        break
+                    }
+
+                    if (updatedSession == null || rejectedByOops) {
+                        throw IllegalStateException("Meta rejected real TempMail update ('Oops! Something went wrong') after 3 attempts")
+                    }
+
+                    ctx.tempMailSwapEmail = updatedSession.email
+                    ctx.email = updatedSession.email
+                    ctx.token = updatedSession.token
+                    ctx.museEmail = updatedSession.email
+                    ctx.museToken = updatedSession.token
                     ctx.swappedToTempMail = true
                     ctx.emailGeneratedInCycle = true
-                    ctx.preOtpMailIds = runCatching {
-                        tempMailClient.getInboxMailIds(llszSession.email, llszSession.token) { isStopped }.toSet()
-                    }.getOrDefault(emptySet())
+                    ctx.preOtpMailIds = preIdsSnapshot
                     ctx.preOtpSnapshotTaken = true
-                    fillInput(EMAIL_INPUT_SELECTORS, llszSession.email)
-                    waitTick(140L)
-                    val submitEditTargets = listOf("Continue", "Save", "Update", "Send code", "Next", "button[type=\"submit\"]")
-                    val editRes = runCatching { clickElement(submitEditTargets, 1_100L) }.getOrNull()
-                    waitTick(260L)
-                    if (editRes != null && isEditEmailInputVisible()) {
-                        val fresh = measureElementCenter(submitEditTargets)?.takeIf { it.optBoolean("ok") } ?: editRes
-                        tapWebViewVerifiedTarget(fresh)
-                        waitTick(240L)
-                    }
                     handleHumanVerificationAndCaptcha(AutomationStep.VERIFY_META_OTP, onStepChanged, onLog)
-                    onLog("Updated contact to ${llszSession.email} — redirecting to Muse AI...", false)
+                    onLog("Updated contact to ${updatedSession.email} — redirecting to Muse AI...", false)
                 }
                 ctx.metaOtpRequested = true
                 return
@@ -8682,8 +8775,8 @@ class WebViewAutomationEngine(
             ctx.museToken = ctx.token
             onLog("Using Meta AI TempMail on Muse AI: ${ctx.museEmail}", false)
         } else if (ctx.museEmail.isBlank()) {
-            onLog("Meta did not use a TempMail — generating @${TempMailClient.LLSZ_DOMAIN} inbox for Muse AI...", false)
-            val session = tempMailClient.generateLlszPreferredEmail { isStopped }
+            onLog("Meta did not use a TempMail — fetching real TempMail via API for Muse AI...", false)
+            val session = tempMailClient.generateRealTempMail(preferMailTm = false) { isStopped }
             ctx.museEmail = session.email
             ctx.museToken = session.token
             ctx.tempMailSwapEmail = session.email

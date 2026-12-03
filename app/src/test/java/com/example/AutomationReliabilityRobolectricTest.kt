@@ -194,14 +194,15 @@ class AutomationReliabilityRobolectricTest {
             .build()
 
         val client = TempMailClient(mockClient)
-        assertTrue(client.isTempMailDomain("user@llsz.xyz"))
+        assertFalse("Fake llsz.xyz must be rejected", client.isTempMailDomain("user@llsz.xyz"))
+        assertTrue(client.isTempMailDomain("user@fexbox.org"))
         assertTrue(client.isTempMailDomain("user@mailto.plus"))
         assertFalse(client.isTempMailDomain("user@hotmail.com"))
         assertFalse(client.isTempMailDomain("+14165550100"))
 
         // Even though mail 202 (Meta) is present on poll #1, MUSE_ONLY must wait for mail 203 (Muse) and return 889977
         val museOtp = client.waitForCode(
-            email = "testuser@llsz.xyz",
+            email = "testuser@fexbox.org",
             token = "",
             timeoutMs = 5_000L,
             excludeIds = emptySet(),
@@ -211,7 +212,7 @@ class AutomationReliabilityRobolectricTest {
 
         // META_ONLY must return Meta's 111222 even when both Meta and Muse exist in the same inbox
         val metaOtp = client.waitForCode(
-            email = "testuser@llsz.xyz",
+            email = "testuser@fexbox.org",
             token = "",
             timeoutMs = 5_000L,
             excludeIds = emptySet(),
@@ -294,5 +295,82 @@ class AutomationReliabilityRobolectricTest {
                 hasOtpInput = true
             )
         )
+    }
+
+    @Test
+    fun `real tempmail API generates non-llsz human emails and polls MailTm bearer messages cleanly`() = runBlocking {
+        var createdAccountEmail = ""
+        val seenAuthHeaders = mutableListOf<String>()
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                req.header("Authorization")?.let { seenAuthHeaders.add(it) }
+                val json = when {
+                    url.contains("api.mail.tm/domains") -> JSONObject().apply {
+                        put("hydra:member", JSONArray().put(JSONObject().apply {
+                            put("domain", "exelica.com")
+                            put("isActive", true)
+                            put("isPrivate", false)
+                        }))
+                    }.toString()
+                    url.contains("api.mail.tm/accounts") -> {
+                        createdAccountEmail = "alexmiller@exelica.com"
+                        JSONObject().put("id", "acc_1").put("address", createdAccountEmail).toString()
+                    }
+                    url.contains("api.mail.tm/token") -> JSONObject().put("token", "jwt-mailtm-abc").toString()
+                    url.contains("api.mail.tm/messages/msg_901") -> JSONObject().apply {
+                        put("id", "msg_901")
+                        put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse AI"))
+                        put("subject", "Sign in to Muse AI")
+                        put("html", JSONArray().put("<p>Your Muse verification code is <strong>776655</strong></p>"))
+                    }.toString()
+                    url.contains("api.mail.tm/messages") -> JSONObject().apply {
+                        put("hydra:member", JSONArray().put(JSONObject().apply {
+                            put("id", "msg_901")
+                            put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse AI"))
+                            put("subject", "Sign in to Muse AI")
+                            put("intro", "Your Muse verification code")
+                        }))
+                    }.toString()
+                    url.contains("tempmail.plus/api/mails") -> JSONObject().apply {
+                        put("result", true)
+                        put("mail_list", JSONArray())
+                    }.toString()
+                    else -> "{}"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(json.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val client = TempMailClient(mockClient)
+
+        // 1. Default real TempMail Plus session uses a real domain (never @llsz.xyz) and human username
+        val plusSession = client.generateRealTempMail(preferMailTm = false)
+        assertFalse(plusSession.email.endsWith("@llsz.xyz"))
+        assertFalse(plusSession.email.startsWith("meta"))
+        assertTrue(client.isTempMailDomain(plusSession.email))
+
+        // 2. Mail.tm API session discovers domain, registers account, obtains Bearer token, and extracts OTP from html array
+        val mailTmSession = client.generateRealTempMail(preferMailTm = true)
+        assertTrue(mailTmSession.email.endsWith("@exelica.com"))
+        assertFalse(mailTmSession.email.startsWith("meta"))
+        assertTrue(mailTmSession.token.startsWith("mailtm:"))
+        assertTrue(client.isTempMailDomain(mailTmSession.email))
+
+        val otp = client.waitForCode(
+            email = mailTmSession.email,
+            token = mailTmSession.token,
+            timeoutMs = 3_000L,
+            serviceFilter = TempMailClient.MailServiceFilter.MUSE_ONLY
+        )
+        assertEquals("776655", otp)
+        assertTrue(seenAuthHeaders.contains("Bearer jwt-mailtm-abc"))
     }
 }

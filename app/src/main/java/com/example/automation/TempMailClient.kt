@@ -4,8 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -37,7 +39,8 @@ class TempMailClient(
 
     companion object {
         private const val BASE_URL = "https://tempmail.plus"
-        const val LLSZ_DOMAIN = "llsz.xyz"
+        private const val MAIL_TM_BASE_URL = "https://api.mail.tm"
+        private const val MAIL_TM_TOKEN_PREFIX = "mailtm:"
         private val DOMAINS = listOf(
             "mailto.plus",
             "fexpost.com",
@@ -47,6 +50,14 @@ class TempMailClient(
             "fextemp.com",
             "any.pink",
             "merepost.com"
+        )
+        private val HUMAN_FIRST_PARTS = listOf(
+            "alex", "sarah", "emma", "liam", "noah", "olivia", "mia", "lucas",
+            "ethan", "chloe", "daniel", "sophia", "grace", "mason", "hannah", "owen"
+        )
+        private val HUMAN_LAST_PARTS = listOf(
+            "miller", "davis", "clark", "lewis", "walker", "hall", "allen", "young",
+            "king", "wright", "scott", "green", "adams", "baker", "nelson", "carter"
         )
         private const val DEFAULT_POLL_INTERVAL_MS = 550L
         private const val MAX_RETRIES = 3
@@ -67,29 +78,22 @@ class TempMailClient(
 
     private val random = SecureRandom()
     private val usedEmailsInSession = LinkedHashSet<String>()
+    private val mailTmDomainsCache = LinkedHashSet<String>()
     private val stateLock = Any()
     private var emailNonce = 0
     private var domainCursor = -1
 
-    private fun createRandomUsername(length: Int = 10): String {
+    private fun createRandomUsername(): String {
         val letters = "abcdefghijklmnopqrstuvwxyz"
-        val digits = "0123456789"
-        val all = letters + digits
         val nonce = synchronized(stateLock) {
-            emailNonce = (emailNonce + 1) % 1679616
+            emailNonce = (emailNonce + 1) % 46656
             emailNonce
         }
-        val timePart = System.currentTimeMillis().toString(36).takeLast(4)
-        val noncePart = nonce.toString(36).padStart(2, '0')
-        return buildString {
-            append("meta")
-            append(letters[random.nextInt(letters.length)])
-            append(timePart)
-            append(noncePart)
-            repeat(length) {
-                append(all[random.nextInt(all.length)])
-            }
-        }
+        val first = HUMAN_FIRST_PARTS[random.nextInt(HUMAN_FIRST_PARTS.size)]
+        val last = HUMAN_LAST_PARTS[random.nextInt(HUMAN_LAST_PARTS.size)]
+        val num = 1000 + random.nextInt(9000)
+        val suffix = letters[random.nextInt(letters.length)] + nonce.toString(36).padStart(2, '0')
+        return "$first$last$num$suffix".lowercase()
     }
 
     private suspend fun interruptibleSleep(ms: Long, isAborted: () -> Boolean): Boolean {
@@ -120,10 +124,17 @@ class TempMailClient(
                         .url(url)
                         .get()
                         .header("Accept", "application/json")
-                        .header("X-Requested-With", "XMLHttpRequest")
                         .header("Cache-Control", "no-store")
-                    if (token.isNotBlank()) {
-                        reqBuilder.header("X-Epin", token)
+                    if (token.startsWith(MAIL_TM_TOKEN_PREFIX)) {
+                        val bearer = token.removePrefix(MAIL_TM_TOKEN_PREFIX)
+                        if (bearer.isNotBlank()) {
+                            reqBuilder.header("Authorization", "Bearer $bearer")
+                        }
+                    } else {
+                        reqBuilder.header("X-Requested-With", "XMLHttpRequest")
+                        if (token.isNotBlank()) {
+                            reqBuilder.header("X-Epin", token)
+                        }
                     }
                     client.newCall(reqBuilder.build()).execute().use { resp ->
                         val code = resp.code
@@ -132,7 +143,7 @@ class TempMailClient(
                             throw RateLimitHttpException(
                                 code = code,
                                 retryAfterMs = (retryAfterSec * 1000L).coerceIn(0L, 15_000L),
-                                message = "HTTP $code from TempMail Plus"
+                                message = "HTTP $code from TempMail API"
                             )
                         }
                         if (!resp.isSuccessful) {
@@ -147,11 +158,11 @@ class TempMailClient(
             } catch (e: Throwable) {
                 lastError = e
                 if (attempt < maxRetries) {
-                    val jitter = random.nextInt(450).toLong()
+                    val jitter = random.nextInt(350).toLong()
                     val backoff = if (e is RateLimitHttpException && e.code == 429) {
-                        maxOf(e.retryAfterMs, (1500.0 * 2.0.pow(attempt.toDouble())).toLong() + jitter)
+                        maxOf(e.retryAfterMs, (1200.0 * 2.0.pow(attempt.toDouble())).toLong() + jitter)
                     } else {
-                        550L * (attempt + 1) + jitter
+                        450L * (attempt + 1) + jitter
                     }
                     if (!interruptibleSleep(backoff, isAborted)) {
                         throw CancellationException("Aborted")
@@ -162,12 +173,38 @@ class TempMailClient(
         throw lastError ?: IllegalStateException("TempMail request failed")
     }
 
+    private suspend fun postJson(
+        url: String,
+        payload: JSONObject,
+        isAborted: () -> Boolean
+    ): JSONObject {
+        if (isAborted()) throw CancellationException("Aborted")
+        return withContext(Dispatchers.IO) {
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            val body = payload.toString().toRequestBody(mediaType)
+            val req = Request.Builder()
+                .url(url)
+                .post(body)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("HTTP ${resp.code} from TempMail API: $raw")
+                }
+                if (raw.isBlank()) JSONObject() else JSONObject(raw)
+            }
+        }
+    }
+
     private fun extractMailArray(rawJson: String): List<JSONObject> {
         val parsed = JSONTokener(rawJson.trim()).nextValue()
         val arr: JSONArray? = when (parsed) {
             is JSONArray -> parsed
             is JSONObject -> {
                 parsed.optJSONArray("mail_list")
+                    ?: parsed.optJSONArray("hydra:member")
                     ?: parsed.optJSONArray("mails")
                     ?: parsed.optJSONArray("list")
             }
@@ -176,9 +213,38 @@ class TempMailClient(
         if (arr == null) return emptyList()
         return buildList {
             for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { add(it) }
+                arr.optJSONObject(i)?.let { add(normalizeApiMailObject(it)) }
             }
         }
+    }
+
+    private fun normalizeApiMailObject(raw: JSONObject): JSONObject {
+        val fromObj = raw.optJSONObject("from")
+        val htmlArr = raw.optJSONArray("html")
+        if (fromObj == null && htmlArr == null) return raw
+
+        val copy = JSONObject(raw.toString())
+        if (fromObj != null) {
+            val addr = fromObj.optString("address", "")
+            val name = fromObj.optString("name", "")
+            if (addr.isNotBlank() && copy.optString("from_mail").isBlank()) {
+                copy.put("from_mail", addr)
+            }
+            if (name.isNotBlank() && copy.optString("from_name").isBlank()) {
+                copy.put("from_name", name)
+            }
+            copy.put("from", "$name <$addr>".trim())
+            if (!copy.has("text") && copy.has("intro")) {
+                copy.put("text", copy.optString("intro", ""))
+            }
+        }
+        if (htmlArr != null) {
+            val joinedHtml = (0 until htmlArr.length())
+                .mapNotNull { idx -> htmlArr.optString(idx).takeIf { it.isNotBlank() } }
+                .joinToString("\n")
+            copy.put("html", joinedHtml)
+        }
+        return copy
     }
 
     private fun mailIdOf(obj: JSONObject): String? {
@@ -191,42 +257,91 @@ class TempMailClient(
     fun isTempMailDomain(email: String): Boolean {
         val domain = email.trim().substringAfter('@', "").lowercase()
         if (domain.isBlank()) return false
-        return domain == LLSZ_DOMAIN || DOMAINS.any { it.equals(domain, ignoreCase = true) }
-    }
-
-    fun createLlszEmailAddress(): String = synchronized(stateLock) {
-        var candidate = "${createRandomUsername()}@$LLSZ_DOMAIN"
-        var guard = 0
-        while (usedEmailsInSession.contains(candidate.lowercase()) && guard < 12) {
-            candidate = "${createRandomUsername()}@$LLSZ_DOMAIN"
-            guard++
+        val inMailTm = synchronized(stateLock) {
+            mailTmDomainsCache.any { it.equals(domain, ignoreCase = true) }
         }
-        usedEmailsInSession.add(candidate.lowercase())
-        candidate
+        return inMailTm || DOMAINS.any { it.equals(domain, ignoreCase = true) }
     }
 
-    suspend fun generateLlszPreferredEmail(isAborted: () -> Boolean = { false }): TempMailSession {
-        val email = createLlszEmailAddress()
-        val token = ""
-        try {
-            val url = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
-            val raw = fetchJsonWithRetry(url, token, 1, isAborted)
-            val trimmed = raw.trim()
-            if (trimmed.startsWith("{")) {
-                val obj = JSONObject(trimmed)
-                if (obj.has("result") && !obj.optBoolean("result", true)) {
-                    val errMsg = obj.optJSONObject("err")?.optString("msg")
-                        ?: "TempMail Plus error for $LLSZ_DOMAIN"
-                    throw IllegalStateException(errMsg)
+    suspend fun generateRealTempMail(
+        preferMailTm: Boolean = false,
+        isAborted: () -> Boolean = { false }
+    ): TempMailSession {
+        return if (preferMailTm) {
+            runCatching { generateMailTmEmail(isAborted) }
+                .getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    generateRandomEmail(isAborted)
+                }
+        } else {
+            runCatching { generateRandomEmail(isAborted) }
+                .getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    generateMailTmEmail(isAborted)
+                }
+        }
+    }
+
+    suspend fun generateMailTmEmail(isAborted: () -> Boolean = { false }): TempMailSession {
+        if (isAborted()) throw CancellationException("Aborted")
+        val domainsRaw = fetchJsonWithRetry("$MAIL_TM_BASE_URL/domains?page=1", "", 1, isAborted)
+        val parsed = JSONTokener(domainsRaw.trim()).nextValue()
+        val arr = when (parsed) {
+            is JSONObject -> parsed.optJSONArray("hydra:member") ?: JSONArray()
+            is JSONArray -> parsed
+            else -> JSONArray()
+        }
+        val activeDomains = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val domain = obj.optString("domain", "").trim().lowercase()
+                val active = obj.optBoolean("isActive", true)
+                val isPrivate = obj.optBoolean("isPrivate", false)
+                if (domain.isNotBlank() && active && !isPrivate) {
+                    add(domain)
                 }
             }
-            return TempMailSession(email = email, token = token, hiddenEmail = "")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Fall back cleanly if the upstream provider rejects the custom domain
-            return generateRandomEmail(isAborted)
         }
+        if (activeDomains.isEmpty()) {
+            throw IllegalStateException("No active domains returned by Mail.tm API")
+        }
+        synchronized(stateLock) {
+            mailTmDomainsCache.addAll(activeDomains)
+        }
+        var lastError: Throwable? = null
+        for (attempt in 0..2) {
+            val domain = activeDomains[(attempt + random.nextInt(activeDomains.size)) % activeDomains.size]
+            val address = synchronized(stateLock) {
+                var candidate = "${createRandomUsername()}@$domain"
+                var guard = 0
+                while (usedEmailsInSession.contains(candidate.lowercase()) && guard < 12) {
+                    candidate = "${createRandomUsername()}@$domain"
+                    guard++
+                }
+                usedEmailsInSession.add(candidate.lowercase())
+                candidate
+            }
+            val accountPassword = "Tm!${System.currentTimeMillis().toString(36)}Aa9"
+            try {
+                val accPayload = JSONObject()
+                    .put("address", address)
+                    .put("password", accountPassword)
+                postJson("$MAIL_TM_BASE_URL/accounts", accPayload, isAborted)
+                val tokenResp = postJson("$MAIL_TM_BASE_URL/token", accPayload, isAborted)
+                val jwt = tokenResp.optString("token", "").trim()
+                if (jwt.isBlank()) throw IllegalStateException("Empty Mail.tm JWT token")
+                return TempMailSession(
+                    email = address,
+                    token = "$MAIL_TM_TOKEN_PREFIX$jwt",
+                    hiddenEmail = ""
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("Failed to register Mail.tm inbox via API")
     }
 
     suspend fun generateRandomEmail(isAborted: () -> Boolean = { false }): TempMailSession {
@@ -243,7 +358,7 @@ class TempMailClient(
         for (i in DOMAINS.indices) {
             if (isAborted()) throw CancellationException("Aborted")
             val domain = DOMAINS[(startCursor + i) % DOMAINS.size]
-            var email = synchronized(stateLock) {
+            val email = synchronized(stateLock) {
                 var candidate = "${createRandomUsername()}@$domain"
                 var guard = 0
                 while (usedEmailsInSession.contains(candidate.lowercase()) && guard < 12) {
@@ -280,6 +395,20 @@ class TempMailClient(
         throw lastError ?: IllegalStateException("Failed to initialize TempMail Plus inbox")
     }
 
+    private fun listEndpointFor(email: String, token: String): String =
+        if (token.startsWith(MAIL_TM_TOKEN_PREFIX)) {
+            "$MAIL_TM_BASE_URL/messages?page=1"
+        } else {
+            "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+        }
+
+    private fun detailEndpointFor(mailId: String, email: String, token: String): String =
+        if (token.startsWith(MAIL_TM_TOKEN_PREFIX)) {
+            "$MAIL_TM_BASE_URL/messages/${enc(mailId)}"
+        } else {
+            "$BASE_URL/api/mails/${enc(mailId)}?email=${enc(email)}&epin=${enc(token)}"
+        }
+
     suspend fun getInboxMailIds(
         email: String,
         token: String = "",
@@ -287,7 +416,7 @@ class TempMailClient(
     ): List<String> {
         if (email.isBlank()) return emptyList()
         return try {
-            val url = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+            val url = listEndpointFor(email, token)
             val raw = fetchJsonWithRetry(url, token, 1, isAborted)
             extractMailArray(raw).mapNotNull { mailIdOf(it) }
         } catch (e: CancellationException) {
@@ -303,10 +432,10 @@ class TempMailClient(
         email: String,
         isAborted: () -> Boolean
     ): JSONObject? {
-        val url = "$BASE_URL/api/mails/${enc(mailId)}?email=${enc(email)}&epin=${enc(token)}"
+        val url = detailEndpointFor(mailId, email, token)
         val raw = fetchJsonWithRetry(url, token, MAX_RETRIES, isAborted)
         return try {
-            JSONObject(raw)
+            normalizeApiMailObject(JSONObject(raw))
         } catch (_: Throwable) {
             null
         }
@@ -326,7 +455,7 @@ class TempMailClient(
         while (System.currentTimeMillis() < deadline) {
             if (isAborted()) return null
             try {
-                val listUrl = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+                val listUrl = listEndpointFor(email, token)
                 val rawListJson = fetchJsonWithRetry(listUrl, token, MAX_RETRIES, isAborted)
                 val sortedMails = extractMailArray(rawListJson).sortedByDescending {
                     mailIdOf(it)?.toLongOrNull() ?: 0L

@@ -518,14 +518,12 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `llsz domain tempmail generator and canada fallback numbers follow expected formats`() {
+    fun `real tempmail domains are accepted, fake llsz domain is rejected, and canada numbers follow expected format`() {
         val client = TempMailClient()
-        val llszEmails = (1..25).map { client.createLlszEmailAddress() }
-        llszEmails.forEach { email ->
-            assertTrue("Expected @llsz.xyz suffix: $email", email.endsWith("@${TempMailClient.LLSZ_DOMAIN}"))
-            assertTrue(email.substringBefore("@").length >= 8)
-        }
-        assertEquals(25, llszEmails.toSet().size)
+        assertFalse("Fake llsz.xyz domain must not be accepted", client.isTempMailDomain("meta1234@llsz.xyz"))
+        assertTrue(client.isTempMailDomain("alexmiller1024@mailto.plus"))
+        assertTrue(client.isTempMailDomain("sarahclark2048@fexbox.org"))
+        assertFalse(client.isTempMailDomain("user@hotmail.com"))
 
         repeat(20) {
             val caPhone = Country2Fa.CA.generatePhone()
