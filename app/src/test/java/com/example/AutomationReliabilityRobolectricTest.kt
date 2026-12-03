@@ -145,41 +145,45 @@ class AutomationReliabilityRobolectricTest {
     }
 
     @Test
-    fun `tempmail client strictly isolates Muse AI OTP from Meta AI OTP in shared inbox`() = runBlocking {
+    fun `grabmail client strictly isolates Muse AI OTP from Meta AI OTP in shared inbox`() = runBlocking {
         var pollStep = 0
         val mockClient = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val url = chain.request().url.toString()
                 val json = when {
-                    url.contains("/api/mails/202?") -> JSONObject().apply {
-                        put("mail_id", "202")
+                    url.contains("/api/v1/message/202") -> JSONObject().apply {
+                        put("id", "202")
                         put("from", "Meta AI <noreply@accountscenter.meta.com>")
                         put("subject", "111222 is your Meta confirmation code")
                         put("text", "Enter this code on Meta AI: 111222")
                     }.toString()
-                    url.contains("/api/mails/203?") -> JSONObject().apply {
-                        put("mail_id", "203")
+                    url.contains("/api/v1/message/203") -> JSONObject().apply {
+                        put("id", "203")
                         put("from", "Muse AI <noreply@muse.ai>")
                         put("subject", "Your Muse verification code")
                         put("text", "<html><body style='color:#123456'>Sign in to Muse AI with passcode: 889977</body></html>")
                     }.toString()
-                    url.contains("/api/mails?") -> {
+                    url.contains("/api/v1/mailbox") -> {
                         pollStep++
                         val arr = JSONArray()
                         // Always include Meta's email so a naive poll would return 111222
                         arr.put(JSONObject().apply {
-                            put("mail_id", "202")
+                            put("id", "202")
                             put("from", "Meta AI <noreply@accountscenter.meta.com>")
                             put("subject", "111222 is your Meta confirmation code")
                         })
                         if (pollStep >= 2) {
                             arr.put(JSONObject().apply {
-                                put("mail_id", "203")
+                                put("id", "203")
                                 put("from", "Muse AI <noreply@muse.ai>")
                                 put("subject", "Your Muse verification code")
                             })
                         }
-                        JSONObject().put("mail_list", arr).toString()
+                        JSONObject()
+                            .put("address", "testuser@grabmail.io")
+                            .put("count", arr.length())
+                            .put("messages", arr)
+                            .toString()
                     }
                     else -> "{}"
                 }
@@ -195,14 +199,16 @@ class AutomationReliabilityRobolectricTest {
 
         val client = TempMailClient(mockClient)
         assertFalse("Fake llsz.xyz must be rejected", client.isTempMailDomain("user@llsz.xyz"))
-        assertTrue(client.isTempMailDomain("user@fexbox.org"))
-        assertTrue(client.isTempMailDomain("user@mailto.plus"))
+        assertFalse("Legacy mailto.plus must be rejected", client.isTempMailDomain("user@mailto.plus"))
+        assertFalse("Legacy fexbox.org must be rejected", client.isTempMailDomain("user@fexbox.org"))
+        assertTrue(client.isTempMailDomain("user@grabmail.io"))
+        assertTrue(client.isTempMailDomain("user@mixozia.com"))
         assertFalse(client.isTempMailDomain("user@hotmail.com"))
         assertFalse(client.isTempMailDomain("+14165550100"))
 
         // Even though mail 202 (Meta) is present on poll #1, MUSE_ONLY must wait for mail 203 (Muse) and return 889977
         val museOtp = client.waitForCode(
-            email = "testuser@fexbox.org",
+            email = "testuser@grabmail.io",
             token = "",
             timeoutMs = 5_000L,
             excludeIds = emptySet(),
@@ -212,7 +218,7 @@ class AutomationReliabilityRobolectricTest {
 
         // META_ONLY must return Meta's 111222 even when both Meta and Muse exist in the same inbox
         val metaOtp = client.waitForCode(
-            email = "testuser@fexbox.org",
+            email = "testuser@grabmail.io",
             token = "",
             timeoutMs = 5_000L,
             excludeIds = emptySet(),
@@ -298,70 +304,58 @@ class AutomationReliabilityRobolectricTest {
     }
 
     @Test
-    fun `real tempmail API generates non-llsz human emails and polls MailTm bearer messages cleanly`() = runBlocking {
-        var createdAccountEmail = ""
-        val seenAuthHeaders = mutableListOf<String>()
+    fun `grabmail API discovers public domains, keeps sticky proxy, rotates on 429, and supports proxy ON OFF toggle`() = runBlocking {
+        var mailboxPolls = 0
+        var injected429 = false
         val mockClient = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain ->
                 val req = chain.request()
                 val url = req.url.toString()
-                req.header("Authorization")?.let { seenAuthHeaders.add(it) }
-                val json = when {
-                    url.contains("api.mail.tm/domains") -> JSONObject().apply {
-                        put("hydra:member", JSONArray().put(JSONObject().apply {
-                            put("domain", "exelica.com")
-                            put("isActive", true)
-                            put("isPrivate", false)
-                        }))
-                    }.toString()
-                    url.contains("api.mail.tm/accounts") -> {
-                        createdAccountEmail = "alexmiller@exelica.com"
-                        JSONObject().put("id", "acc_1").put("address", createdAccountEmail).toString()
+                if (url.contains("/api/v1/mailbox") && !injected429 && url.contains("address=")) {
+                    // Trigger a single 429 on the first message fetch after inbox creation
+                    if (mailboxPolls == 1) {
+                        injected429 = true
+                        return@Interceptor Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(429)
+                            .message("Too Many Requests")
+                            .body("{\"error\":\"rate limit\"}".toResponseBody("application/json".toMediaType()))
+                            .build()
                     }
-                    url.contains("api.mail.tm/token") -> JSONObject().put("token", "jwt-mailtm-abc").toString()
-                    url.contains("api.mail.tm/messages/msg_901") -> JSONObject().apply {
-                        put("id", "msg_901")
-                        put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse AI"))
+                }
+
+                val json = when {
+                    url.startsWith(TempMailClient.PICKER_URL) -> JSONObject().apply {
+                        put("public", JSONArray().put("grabmail.io").put("mixozia.com").put("linqmail.com"))
+                    }.toString()
+                    url.startsWith(TempMailClient.MESSAGE_URL) -> JSONObject().apply {
+                        put("id", "gm_901")
+                        put("from", "Muse AI <noreply@muse.ai>")
                         put("subject", "Sign in to Muse AI")
-                        put("html", JSONArray().put("<p>Your Muse verification code is <strong>776655</strong></p>"))
+                        put("html", "<p>Your Muse verification code is <strong>776655</strong></p>")
                     }.toString()
-                    url.contains("api.mail.tm/messages") -> JSONObject().apply {
-                        put("hydra:member", JSONArray().put(JSONObject().apply {
-                            put("id", "msg_901")
-                            put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse AI"))
-                            put("subject", "Sign in to Muse AI")
-                            put("intro", "Your Muse verification code")
-                        }))
-                    }.toString()
-                    url.contains("api.mail.gw/domains") -> JSONObject().apply {
-                        put("hydra:member", JSONArray().put(JSONObject().apply {
-                            put("domain", "mailgw-fresh.com")
-                            put("isActive", true)
-                            put("isPrivate", false)
-                        }))
-                    }.toString()
-                    url.contains("api.mail.gw/accounts") -> JSONObject()
-                        .put("id", "gw_acc_1")
-                        .put("address", "sarahclark@mailgw-fresh.com")
-                        .toString()
-                    url.contains("api.mail.gw/token") -> JSONObject().put("token", "jwt-mailgw-xyz").toString()
-                    url.contains("api.mail.gw/messages/gw_902") -> JSONObject().apply {
-                        put("id", "gw_902")
-                        put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse"))
-                        put("subject", "554433 is your confirmation code")
-                        put("text", "To confirm your account, enter the 6-digit code: 554433")
-                    }.toString()
-                    url.contains("api.mail.gw/messages") -> JSONObject().apply {
-                        put("hydra:member", JSONArray().put(JSONObject().apply {
-                            put("id", "gw_902")
-                            put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse"))
-                            put("subject", "554433 is your confirmation code")
-                        }))
-                    }.toString()
-                    url.contains("tempmail.plus/api/mails") -> JSONObject().apply {
-                        put("result", true)
-                        put("mail_list", JSONArray())
-                    }.toString()
+                    url.startsWith(TempMailClient.MAILBOX_URL) -> {
+                        mailboxPolls++
+                        if (mailboxPolls <= 1) {
+                            // Initial empty inbox verification
+                            JSONObject()
+                                .put("address", "alexmiller@grabmail.io")
+                                .put("count", 0)
+                                .put("messages", JSONArray())
+                                .toString()
+                        } else {
+                            JSONObject()
+                                .put("address", "alexmiller@grabmail.io")
+                                .put("count", 1)
+                                .put("messages", JSONArray().put(JSONObject().apply {
+                                    put("id", "gm_901")
+                                    put("from", "Muse AI <noreply@muse.ai>")
+                                    put("subject", "Sign in to Muse AI")
+                                }))
+                                .toString()
+                        }
+                    }
                     else -> "{}"
                 }
                 Response.Builder()
@@ -375,42 +369,48 @@ class AutomationReliabilityRobolectricTest {
             .build()
 
         val client = TempMailClient(mockClient)
+        assertEquals(26, client.proxyCount())
+        assertTrue(client.isProxyEnabled())
 
-        // 1. Default real TempMail Plus session uses a real domain (never @llsz.xyz) and human username
-        val plusSession = client.generateRealTempMail(preferMailTm = false)
-        assertFalse(plusSession.email.endsWith("@llsz.xyz"))
-        assertFalse(plusSession.email.startsWith("meta"))
-        assertTrue(client.isTempMailDomain(plusSession.email))
+        // 1. Create real GrabMail session via /api/v1/picker + /api/v1/mailbox
+        val session = client.generateRealTempMailForAttempt(attempt = 0)
+        assertFalse(session.email.endsWith("@llsz.xyz"))
+        assertFalse(session.email.startsWith("meta"))
+        assertTrue(client.isTempMailDomain(session.email))
 
-        // 2. Mail.tm API session discovers domain, registers account, obtains Bearer token, and extracts OTP from html array
-        val mailTmSession = client.generateRealTempMail(preferMailTm = true)
-        assertTrue(mailTmSession.email.endsWith("@exelica.com"))
-        assertFalse(mailTmSession.email.startsWith("meta"))
-        assertTrue(mailTmSession.token.startsWith("mailtm:"))
-        assertTrue(client.isTempMailDomain(mailTmSession.email))
+        // 2. Sticky proxy binds cleanly for this mailbox while Proxy is ON
+        val stickyBefore429 = client.proxyPool.currentStickyProxy(session.email)
+        assertNotNull(stickyBefore429)
+        val (proxiedOkHttp, boundEntry) = client.proxyPool.clientForRequest(mockClient, session.email)
+        assertEquals(stickyBefore429, boundEntry)
+        assertNotNull(proxiedOkHttp.proxy)
 
+        // 3. Polling encounters HTTP 429 -> automatically rotates to a DIFFERENT proxy and returns OTP 776655
         val otp = client.waitForCode(
-            email = mailTmSession.email,
-            token = mailTmSession.token,
-            timeoutMs = 3_000L,
+            email = session.email,
+            timeoutMs = 5_000L,
             serviceFilter = TempMailClient.MailServiceFilter.MUSE_ONLY
         )
         assertEquals("776655", otp)
-        assertTrue(seenAuthHeaders.contains("Bearer jwt-mailtm-abc"))
-
-        // 3. Attempt 1 rotates to Mail.gw API cleanly and extracts prefix confirmation OTP
-        val mailGwSession = client.generateRealTempMailForAttempt(attempt = 1)
-        assertTrue(mailGwSession.email.endsWith("@mailgw-fresh.com"))
-        assertTrue(mailGwSession.token.startsWith("mailgw:"))
-        assertTrue(client.isTempMailDomain(mailGwSession.email))
-
-        val gwOtp = client.waitForCode(
-            email = mailGwSession.email,
-            token = mailGwSession.token,
-            timeoutMs = 3_000L,
-            serviceFilter = TempMailClient.MailServiceFilter.MUSE_ONLY
+        assertTrue("Expected 429 to be encountered and retried", injected429)
+        val stickyAfter429 = client.proxyPool.currentStickyProxy(session.email)
+        assertNotNull(stickyAfter429)
+        assertTrue(
+            "Sticky proxy must auto-rotate after 429 rate limit",
+            stickyBefore429 != stickyAfter429
         )
-        assertEquals("554433", gwOtp)
-        assertTrue(seenAuthHeaders.contains("Bearer jwt-mailgw-xyz"))
+
+        // 4. Toggling Proxy OFF switches mail client to direct connection (no proxy)
+        client.setProxyEnabled(false)
+        assertFalse(client.isProxyEnabled())
+        assertNull(client.proxyPool.currentStickyProxy(session.email))
+        val (directClient, directEntry) = client.proxyPool.clientForRequest(mockClient, session.email)
+        assertNull(directEntry)
+        assertNull(directClient.proxy)
+
+        // 5. Toggling Proxy ON restores proxy routing
+        client.setProxyEnabled(true)
+        assertTrue(client.isProxyEnabled())
+        assertNotNull(client.proxyPool.currentStickyProxy(session.email))
     }
 }

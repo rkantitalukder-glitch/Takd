@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -27,6 +28,7 @@ class LocalAccountStore(private val context: Context) {
         val ACTIVE_LICENSE_KEY = stringPreferencesKey("active_license_key")
         val ACTIVE_LICENSE_AT = stringPreferencesKey("active_license_at")
         val LICENSE_HISTORY_JSON = stringPreferencesKey("license_history_json")
+        val MAIL_PROXY_ENABLED = booleanPreferencesKey("mail_proxy_enabled")
     }
 
     val accountPassword: Flow<String> = context.autoTaskDataStore.data.map { prefs ->
@@ -43,6 +45,10 @@ class LocalAccountStore(private val context: Context) {
 
     val savedAccounts: Flow<List<SavedAccountRecord>> = context.autoTaskDataStore.data.map { prefs ->
         parseAccountsJson(prefs[Keys.SAVED_ACCOUNTS_JSON] ?: "[]")
+    }
+
+    val mailProxyEnabled: Flow<Boolean> = context.autoTaskDataStore.data.map { prefs ->
+        prefs[Keys.MAIL_PROXY_ENABLED] ?: true
     }
 
     val activeLicenseRecord: Flow<com.example.license.StoredLicenseRecord> =
@@ -77,6 +83,12 @@ class LocalAccountStore(private val context: Context) {
     suspend fun markTelegramJoined(normalizedUrl: String) {
         context.autoTaskDataStore.edit { prefs ->
             prefs[Keys.TELEGRAM_JOINED_URL] = normalizedUrl.trim()
+        }
+    }
+
+    suspend fun saveMailProxyEnabled(enabled: Boolean) {
+        context.autoTaskDataStore.edit { prefs ->
+            prefs[Keys.MAIL_PROXY_ENABLED] = enabled
         }
     }
 

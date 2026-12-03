@@ -175,6 +175,12 @@ class MainViewModel(
     val savedAccounts: StateFlow<List<SavedAccountRecord>> = localAccountStore.savedAccounts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _mailProxyEnabled = MutableStateFlow(true)
+    val mailProxyEnabled: StateFlow<Boolean> = _mailProxyEnabled.asStateFlow()
+
+    @Volatile
+    private var hasLocalProxyOverride = false
+
     val extensions: StateFlow<List<InstalledExtension>> = extensionManager.extensions
 
     private val _extensionNotice = MutableStateFlow<Pair<String, Boolean>?>(null)
@@ -219,6 +225,16 @@ class MainViewModel(
             extensionManager.revision.drop(1).collect {
                 engines.forEach { it.refreshExtensionScripts() }
             }
+        }
+        viewModelScope.launch {
+            localAccountStore.mailProxyEnabled
+                .catch { /* preserve default on read error */ }
+                .collect { persistedEnabled ->
+                    if (!hasLocalProxyOverride) {
+                        _mailProxyEnabled.value = persistedEnabled
+                        sharedTempMailClient.setProxyEnabled(persistedEnabled)
+                    }
+                }
         }
         viewModelScope.launch {
             localAccountStore.activeLicenseRecord
@@ -568,6 +584,24 @@ class MainViewModel(
     fun updateCountry(country: Country2Fa) {
         viewModelScope.launch {
             localAccountStore.saveCountry(country)
+        }
+    }
+
+    fun setMailProxyEnabled(enabled: Boolean) {
+        hasLocalProxyOverride = true
+        _mailProxyEnabled.value = enabled
+        sharedTempMailClient.setProxyEnabled(enabled)
+        appendTabLog(
+            _activeTabIndex.value,
+            if (enabled) {
+                "Mail Proxy ON (${sharedTempMailClient.proxyCount()} sticky IPs for GrabMail.io)"
+            } else {
+                "Mail Proxy OFF (direct GrabMail.io connection)"
+            },
+            isError = false
+        )
+        viewModelScope.launch {
+            localAccountStore.saveMailProxyEnabled(enabled)
         }
     }
 

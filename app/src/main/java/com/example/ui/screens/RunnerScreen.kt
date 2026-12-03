@@ -641,6 +641,8 @@ fun RunnerScreen(
     onClearTabLogs: (Int) -> Unit,
     licenseStatus: LicenseStatus = LicenseStatus(isValid = false),
     licenseNotice: Pair<String, Boolean>? = null,
+    mailProxyEnabled: Boolean = true,
+    onToggleMailProxy: (Boolean) -> Unit = {},
     onOpenLicense: () -> Unit = {},
     onDismissLicenseNotice: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -1001,7 +1003,9 @@ fun RunnerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = activeTab.currentWebUrl.ifBlank { "${selectedCountry.code} ${selectedCountry.dialCode} • 4x Grid Ready" },
+                                text = activeTab.currentWebUrl.ifBlank {
+                                    "${selectedCountry.code} ${selectedCountry.dialCode} • ${if (mailProxyEnabled) "Proxy ON" else "Proxy OFF"}"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -1367,6 +1371,78 @@ fun RunnerScreen(
                                     text = "Wipe T${safeIndex + 1}",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                                 )
+                            }
+                        }
+
+                        // GrabMail.io Mail-Only Proxy Pool ON/OFF Toggle (26 sticky IPs, auto-rotates on 429)
+                        Surface(
+                            color = MidnightDeep.copy(alpha = 0.52f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = 1.dp,
+                                    color = if (mailProxyEnabled) EmeraldPrimary.copy(alpha = 0.45f) else MidnightOutline.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = AppIcons.Public,
+                                        contentDescription = null,
+                                        tint = if (mailProxyEnabled) EmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "GrabMail Proxy (Mail Only)",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (mailProxyEnabled) "26 sticky IPs • auto-rotate on 429" else "Direct connection (proxy bypassed)",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = if (mailProxyEnabled) EmeraldBright.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                OutlinedButton(
+                                    onClick = { onToggleMailProxy(!mailProxyEnabled) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (mailProxyEnabled) EmeraldContainer.copy(alpha = 0.78f) else MidnightSurface,
+                                        contentColor = if (mailProxyEnabled) EmeraldBright else MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        width = 1.dp,
+                                        color = if (mailProxyEnabled) EmeraldPrimary.copy(alpha = 0.7f) else MidnightOutline
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("runner_proxy_toggle_button")
+                                ) {
+                                    Text(
+                                        text = if (mailProxyEnabled) "Proxy ON" else "Proxy OFF",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
                             }
                         }
                     }

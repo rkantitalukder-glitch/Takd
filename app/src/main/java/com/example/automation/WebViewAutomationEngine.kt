@@ -8612,9 +8612,9 @@ class WebViewAutomationEngine(
                         }
                         onLog(
                             if (attempt == 0) {
-                                "Edit mobile number or email detected — fetching fresh TempMail (Mail.tm / Mail.gw API)..."
+                                "Edit mobile number or email detected — fetching fresh GrabMail.io address..."
                             } else {
-                                "Retrying Edit contact with next TempMail provider (attempt ${attempt + 1}/3)..."
+                                "Retrying Edit contact with fresh GrabMail.io address (attempt ${attempt + 1}/3)..."
                             },
                             false
                         )
@@ -8786,7 +8786,7 @@ class WebViewAutomationEngine(
             ctx.museToken = ctx.token
             onLog("Using Meta AI TempMail on Muse AI: ${ctx.museEmail}", false)
         } else if (ctx.museEmail.isBlank()) {
-            onLog("Meta did not use a TempMail — fetching real TempMail via API for Muse AI...", false)
+            onLog("Meta did not use a TempMail — fetching GrabMail.io address for Muse AI...", false)
             val session = tempMailClient.generateRealTempMailForAttempt(0) { isStopped }
             ctx.museEmail = session.email
             ctx.museToken = session.token

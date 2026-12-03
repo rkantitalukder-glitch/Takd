@@ -12,6 +12,7 @@ import com.example.model.RunnerTabUiState
 import com.example.model.TelegramChannelConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -518,12 +519,29 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `real tempmail domains are accepted, fake llsz domain is rejected, and canada numbers follow expected format`() {
+    fun `grabmail domains and all 26 sticky mail proxies validate cleanly with ON OFF toggle`() {
         val client = TempMailClient()
         assertFalse("Fake llsz.xyz domain must not be accepted", client.isTempMailDomain("meta1234@llsz.xyz"))
-        assertTrue(client.isTempMailDomain("alexmiller1024@mailto.plus"))
-        assertTrue(client.isTempMailDomain("sarahclark2048@fexbox.org"))
+        assertFalse("Legacy mailto.plus domain must be replaced by GrabMail", client.isTempMailDomain("alexmiller1024@mailto.plus"))
+        assertFalse("Legacy fextemp.com domain must be replaced by GrabMail", client.isTempMailDomain("sarahclark2048@fextemp.com"))
+        assertTrue(client.isTempMailDomain("alexmiller1024@grabmail.io"))
+        assertTrue(client.isTempMailDomain("sarahclark2048@mixozia.com"))
+        assertTrue(client.isTempMailDomain("noahwalker3096@linqmail.com"))
         assertFalse(client.isTempMailDomain("user@hotmail.com"))
+
+        assertEquals(26, client.proxyCount())
+        assertTrue(client.isProxyEnabled())
+        client.proxyPool.proxies.forEach { entry ->
+            assertTrue(entry.host.isNotBlank())
+            assertTrue(entry.port in 1..65535)
+            assertTrue(entry.username.isNotBlank())
+            assertTrue(entry.password.isNotBlank())
+        }
+        client.setProxyEnabled(false)
+        assertFalse(client.isProxyEnabled())
+        assertNull(client.proxyPool.currentStickyProxy("alexmiller1024@grabmail.io"))
+        client.setProxyEnabled(true)
+        assertNotNull(client.proxyPool.currentStickyProxy("alexmiller1024@grabmail.io"))
 
         repeat(20) {
             val caPhone = Country2Fa.CA.generatePhone()

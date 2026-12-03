@@ -167,6 +167,7 @@ private fun AutoTaskShell(
     val generatedLicenseKey by viewModel.generatedLicenseKey.collectAsStateWithLifecycle()
     val licenseNotice by viewModel.licenseNotice.collectAsStateWithLifecycle()
     val issuedLicensesState by viewModel.issuedLicensesState.collectAsStateWithLifecycle()
+    val mailProxyEnabled by viewModel.mailProxyEnabled.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableStateOf(AppTab.RUNNER) }
     val runningTabCount = remember(tabStates) { tabStates.count { it.isRunning } }
@@ -365,6 +366,8 @@ private fun AutoTaskShell(
                         onClearTabLogs = viewModel::clearTabLogs,
                         licenseStatus = licenseStatus,
                         licenseNotice = licenseNotice,
+                        mailProxyEnabled = mailProxyEnabled,
+                        onToggleMailProxy = viewModel::setMailProxyEnabled,
                         onOpenLicense = { selectedTab = AppTab.LICENSE },
                         onDismissLicenseNotice = viewModel::clearLicenseNotice
                     )
