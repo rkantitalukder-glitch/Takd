@@ -333,6 +333,31 @@ class AutomationReliabilityRobolectricTest {
                             put("intro", "Your Muse verification code")
                         }))
                     }.toString()
+                    url.contains("api.mail.gw/domains") -> JSONObject().apply {
+                        put("hydra:member", JSONArray().put(JSONObject().apply {
+                            put("domain", "mailgw-fresh.com")
+                            put("isActive", true)
+                            put("isPrivate", false)
+                        }))
+                    }.toString()
+                    url.contains("api.mail.gw/accounts") -> JSONObject()
+                        .put("id", "gw_acc_1")
+                        .put("address", "sarahclark@mailgw-fresh.com")
+                        .toString()
+                    url.contains("api.mail.gw/token") -> JSONObject().put("token", "jwt-mailgw-xyz").toString()
+                    url.contains("api.mail.gw/messages/gw_902") -> JSONObject().apply {
+                        put("id", "gw_902")
+                        put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse"))
+                        put("subject", "554433 is your confirmation code")
+                        put("text", "To confirm your account, enter the 6-digit code: 554433")
+                    }.toString()
+                    url.contains("api.mail.gw/messages") -> JSONObject().apply {
+                        put("hydra:member", JSONArray().put(JSONObject().apply {
+                            put("id", "gw_902")
+                            put("from", JSONObject().put("address", "noreply@muse.ai").put("name", "Muse"))
+                            put("subject", "554433 is your confirmation code")
+                        }))
+                    }.toString()
                     url.contains("tempmail.plus/api/mails") -> JSONObject().apply {
                         put("result", true)
                         put("mail_list", JSONArray())
@@ -372,5 +397,20 @@ class AutomationReliabilityRobolectricTest {
         )
         assertEquals("776655", otp)
         assertTrue(seenAuthHeaders.contains("Bearer jwt-mailtm-abc"))
+
+        // 3. Attempt 1 rotates to Mail.gw API cleanly and extracts prefix confirmation OTP
+        val mailGwSession = client.generateRealTempMailForAttempt(attempt = 1)
+        assertTrue(mailGwSession.email.endsWith("@mailgw-fresh.com"))
+        assertTrue(mailGwSession.token.startsWith("mailgw:"))
+        assertTrue(client.isTempMailDomain(mailGwSession.email))
+
+        val gwOtp = client.waitForCode(
+            email = mailGwSession.email,
+            token = mailGwSession.token,
+            timeoutMs = 3_000L,
+            serviceFilter = TempMailClient.MailServiceFilter.MUSE_ONLY
+        )
+        assertEquals("554433", gwOtp)
+        assertTrue(seenAuthHeaders.contains("Bearer jwt-mailgw-xyz"))
     }
 }
