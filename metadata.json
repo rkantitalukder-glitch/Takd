@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Remix Remix Remix Remix AutoTask",
+  "description": "Android WebView automation runner with a cloud-backed license key activation and management system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,190 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true &&
+         request.auth.token.email in ['rkantitalukder@gmail.com', 'sarkershraboni28@gmail.com']) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidLicense(data) {
+      return data.keyCode is string &&
+             data.keyCode.size() >= 8 &&
+             data.keyCode.size() <= 64 &&
+             data.plan in ['10M', '20M', '7D', '15D', '30D', '90D', 'LT', 'LIFETIME'] &&
+             data.durationDays is int &&
+             data.durationDays >= 0 &&
+             data.durationDays <= 3650 &&
+             data.status in ['unused', 'active', 'revoked'] &&
+             data.maxDevices is int &&
+             data.maxDevices >= 1 &&
+             data.maxDevices <= 10 &&
+             data.boundDeviceIds is list &&
+             data.boundDeviceIds.size() <= data.maxDevices &&
+             (data.boundDeviceIds.size() == 0 ||
+              (data.boundDeviceIds[0] is string && data.boundDeviceIds[0].size() >= 1 && data.boundDeviceIds[0].size() <= 128)) &&
+             data.ownerUid is string &&
+             data.ownerUid.size() <= 128 &&
+             data.ownerEmail is string &&
+             data.ownerEmail.size() <= 254 &&
+             data.createdByUid is string &&
+             data.createdByUid.size() >= 1 &&
+             data.createdByUid.size() <= 128 &&
+             data.expiresAtEpochMs is int &&
+             data.expiresAtEpochMs >= 0 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidAdminRecord(data, userId) {
+      return data.uid is string &&
+             data.uid == userId &&
+             data.email is string &&
+             data.email.size() >= 3 &&
+             data.email.size() <= 254 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidTelegramConfig(data) {
+      return data.channelTitle is string &&
+             data.channelTitle.size() >= 1 &&
+             data.channelTitle.size() <= 80 &&
+             data.channelUrl is string &&
+             data.channelUrl.size() <= 200 &&
+             data.description is string &&
+             data.description.size() <= 240 &&
+             data.requireJoinBeforeRun is bool &&
+             data.updatedByUid is string &&
+             data.updatedByUid == request.auth.uid &&
+             data.updatedByUid.size() <= 128 &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /licenses/{licenseKey} {
+      allow get: if isAdmin() || (
+        isSignedIn() &&
+        isValidId(licenseKey) &&
+        (resource == null || existing().status == 'unused' || existing().ownerUid == request.auth.uid)
+      );
+
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isAdmin() &&
+                       isValidId(licenseKey) &&
+                       isValidLicense(incoming()) &&
+                       incoming().keyCode == licenseKey &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().status == 'unused' &&
+                       incoming().ownerUid == '' &&
+                       incoming().ownerEmail == '' &&
+                       incoming().boundDeviceIds.size() == 0 &&
+                       incoming().keys().hasAll([
+                         'keyCode', 'plan', 'durationDays', 'status',
+                         'maxDevices', 'boundDeviceIds', 'ownerUid',
+                         'ownerEmail', 'createdByUid', 'expiresAtEpochMs',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'keyCode', 'plan', 'durationDays', 'status',
+                         'maxDevices', 'boundDeviceIds', 'ownerUid',
+                         'ownerEmail', 'createdByUid', 'expiresAtEpochMs',
+                         'note', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(licenseKey) &&
+                       isValidLicense(incoming()) &&
+                       incoming().keyCode == existing().keyCode &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (isAdmin() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'plan', 'durationDays', 'status', 'maxDevices',
+                            'boundDeviceIds', 'ownerUid', 'ownerEmail',
+                            'expiresAtEpochMs', 'note', 'updatedAt'
+                          ])) ||
+                         (existing().status == 'unused' &&
+                          incoming().status == 'active' &&
+                          incoming().ownerUid == request.auth.uid &&
+                          incoming().plan == existing().plan &&
+                          incoming().durationDays == existing().durationDays &&
+                          incoming().maxDevices == existing().maxDevices &&
+                          incoming().boundDeviceIds.size() == 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'ownerUid', 'ownerEmail',
+                            'boundDeviceIds', 'expiresAtEpochMs', 'updatedAt'
+                          ])) ||
+                         (existing().status == 'active' &&
+                          existing().ownerUid == request.auth.uid &&
+                          incoming().status == 'active' &&
+                          incoming().ownerUid == existing().ownerUid &&
+                          incoming().plan == existing().plan &&
+                          incoming().durationDays == existing().durationDays &&
+                          incoming().maxDevices == existing().maxDevices &&
+                          incoming().expiresAtEpochMs == existing().expiresAtEpochMs &&
+                          incoming().boundDeviceIds.size() <= existing().maxDevices &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'boundDeviceIds', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if isAdmin() && isValidId(licenseKey);
+    }
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               isValidId(userId) &&
+                               isValidAdminRecord(incoming(), userId) &&
+                               incoming().keys().hasAll(['uid', 'email', 'createdAt']) &&
+                               incoming().keys().hasOnly(['uid', 'email', 'createdAt']);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               isValidId(configId) &&
+                               configId == 'telegram' &&
+                               isValidTelegramConfig(incoming()) &&
+                               incoming().keys().hasAll([
+                                 'channelTitle', 'channelUrl', 'description',
+                                 'requireJoinBeforeRun', 'updatedByUid', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'channelTitle', 'channelUrl', 'description',
+                                 'requireJoinBeforeRun', 'updatedByUid', 'updatedAt'
+                               ]);
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+  }
+}

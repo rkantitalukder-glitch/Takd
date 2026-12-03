@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">AutoTask</string>
+    <string name="sign_in_title">AutoTask Runner</string>
+    <string name="sign_in_subtitle">Native Android WebView automation engine with cloud-verified license protection.</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="license_gate_title">Activate License Key</string>
+    <string name="license_gate_subtitle">Enter a valid license key to unlock the WebView automation runner on this device.</string>
+    <string name="license_key_hint">AUTO-XXXX-XXXX-XXXX</string>
+    <string name="activate_license">Activate License</string>
+    <string name="tab_runner">Runner</string>
+    <string name="tab_extensions">Extensions</string>
+    <string name="tab_vault">Vault</string>
+    <string name="tab_license">License</string>
+    <string name="tab_admin">Key Admin</string>
+    <string name="start_task">Start</string>
+    <string name="stop_task">Stop</string>
+    <string name="export_xlsx">Export XLSX</string>
+    <string name="clear_saved">Clear All</string>
+    <string name="sign_out">Sign Out</string>
+    <string name="admin_panel_title">Admin Key Panel</string>
+    <string name="admin_panel_subtitle">Email-locked license issuer &amp; remote Telegram channel control.</string>
+    <string name="user_license_only_hint">Contact Admin to receive your activation license key.</string>
+</resources>

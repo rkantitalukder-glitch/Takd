@@ -1,0 +1,469 @@
+package com.example.automation
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import kotlin.math.min
+import kotlin.math.pow
+
+data class TempMailSession(
+    val email: String,
+    val token: String = "",
+    val hiddenEmail: String = ""
+)
+
+class TempMailClient(
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+) {
+    companion object {
+        private const val BASE_URL = "https://tempmail.plus"
+        const val LLSZ_DOMAIN = "llsz.xyz"
+        private val DOMAINS = listOf(
+            "mailto.plus",
+            "fexpost.com",
+            "fexbox.org",
+            "mailbox.in.ua",
+            "rover.info",
+            "fextemp.com",
+            "any.pink",
+            "merepost.com"
+        )
+        private const val DEFAULT_POLL_INTERVAL_MS = 950L
+        private const val MAX_RETRIES = 3
+        private val CONTEXTUAL_CODE_REGEX = Regex(
+            "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6}|\\d{3}[\\s-]\\d{3})\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{6}\\b", RegexOption.IGNORE_CASE)
+        private val SIX_DIGIT_REGEX = Regex("\\b\\d{6}\\b")
+        private val STYLE_TAG_REGEX = Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE)
+        private val SCRIPT_TAG_REGEX = Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE)
+        private val HTML_TAG_REGEX = Regex("<[^>]*>")
+        private val NUMERIC_ENTITY_REGEX = Regex("&#(\\d+);")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val META_WORD_REGEX = Regex("\\bmeta\\b")
+        private val MUSE_WORD_REGEX = Regex("\\bmuse\\b")
+    }
+
+    private val random = SecureRandom()
+    private val usedEmailsInSession = LinkedHashSet<String>()
+    private val stateLock = Any()
+    private var emailNonce = 0
+    private var domainCursor = -1
+
+    private fun createRandomUsername(length: Int = 10): String {
+        val letters = "abcdefghijklmnopqrstuvwxyz"
+        val digits = "0123456789"
+        val all = letters + digits
+        val nonce = synchronized(stateLock) {
+            emailNonce = (emailNonce + 1) % 1679616
+            emailNonce
+        }
+        val timePart = System.currentTimeMillis().toString(36).takeLast(4)
+        val noncePart = nonce.toString(36).padStart(2, '0')
+        return buildString {
+            append("meta")
+            append(letters[random.nextInt(letters.length)])
+            append(timePart)
+            append(noncePart)
+            repeat(length) {
+                append(all[random.nextInt(all.length)])
+            }
+        }
+    }
+
+    private suspend fun interruptibleSleep(ms: Long, isAborted: () -> Boolean): Boolean {
+        val endAt = System.currentTimeMillis() + ms.coerceAtLeast(0L)
+        while (System.currentTimeMillis() < endAt) {
+            if (isAborted()) return false
+            val rem = endAt - System.currentTimeMillis()
+            delay(min(100L, rem.coerceAtLeast(1L)))
+        }
+        return !isAborted()
+    }
+
+    private fun enc(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+    private suspend fun fetchJsonWithRetry(
+        url: String,
+        token: String,
+        maxRetries: Int = MAX_RETRIES,
+        isAborted: () -> Boolean
+    ): String {
+        var lastError: Throwable? = null
+        for (attempt in 0..maxRetries) {
+            if (isAborted()) throw CancellationException("Aborted")
+            try {
+                val bodyString = withContext(Dispatchers.IO) {
+                    val reqBuilder = Request.Builder()
+                        .url(url)
+                        .get()
+                        .header("Accept", "application/json")
+                        .header("X-Requested-With", "XMLHttpRequest")
+                        .header("Cache-Control", "no-store")
+                    if (token.isNotBlank()) {
+                        reqBuilder.header("X-Epin", token)
+                    }
+                    client.newCall(reqBuilder.build()).execute().use { resp ->
+                        val code = resp.code
+                        if (code == 429 || code == 502 || code == 503 || code == 529) {
+                            val retryAfterSec = resp.header("Retry-After")?.toLongOrNull() ?: 0L
+                            throw RateLimitHttpException(
+                                code = code,
+                                retryAfterMs = (retryAfterSec * 1000L).coerceIn(0L, 15_000L),
+                                message = "HTTP $code from TempMail Plus"
+                            )
+                        }
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("HTTP $code ${resp.message} for $url")
+                        }
+                        resp.body?.string() ?: "{}"
+                    }
+                }
+                return bodyString
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                if (attempt < maxRetries) {
+                    val jitter = random.nextInt(450).toLong()
+                    val backoff = if (e is RateLimitHttpException && e.code == 429) {
+                        maxOf(e.retryAfterMs, (1500.0 * 2.0.pow(attempt.toDouble())).toLong() + jitter)
+                    } else {
+                        550L * (attempt + 1) + jitter
+                    }
+                    if (!interruptibleSleep(backoff, isAborted)) {
+                        throw CancellationException("Aborted")
+                    }
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("TempMail request failed")
+    }
+
+    private fun extractMailArray(rawJson: String): List<JSONObject> {
+        val parsed = JSONTokener(rawJson.trim()).nextValue()
+        val arr: JSONArray? = when (parsed) {
+            is JSONArray -> parsed
+            is JSONObject -> {
+                parsed.optJSONArray("mail_list")
+                    ?: parsed.optJSONArray("mails")
+                    ?: parsed.optJSONArray("list")
+            }
+            else -> null
+        }
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(it) }
+            }
+        }
+    }
+
+    private fun mailIdOf(obj: JSONObject): String? {
+        val raw = obj.opt("mail_id") ?: obj.opt("id") ?: obj.opt("_id") ?: return null
+        if (raw == JSONObject.NULL) return null
+        val s = raw.toString().trim()
+        return s.ifEmpty { null }
+    }
+
+    fun createLlszEmailAddress(): String = synchronized(stateLock) {
+        var candidate = "${createRandomUsername()}@$LLSZ_DOMAIN"
+        var guard = 0
+        while (usedEmailsInSession.contains(candidate.lowercase()) && guard < 12) {
+            candidate = "${createRandomUsername()}@$LLSZ_DOMAIN"
+            guard++
+        }
+        usedEmailsInSession.add(candidate.lowercase())
+        candidate
+    }
+
+    suspend fun generateLlszPreferredEmail(isAborted: () -> Boolean = { false }): TempMailSession {
+        val email = createLlszEmailAddress()
+        val token = ""
+        try {
+            val url = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+            val raw = fetchJsonWithRetry(url, token, 1, isAborted)
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                if (obj.has("result") && !obj.optBoolean("result", true)) {
+                    val errMsg = obj.optJSONObject("err")?.optString("msg")
+                        ?: "TempMail Plus error for $LLSZ_DOMAIN"
+                    throw IllegalStateException(errMsg)
+                }
+            }
+            return TempMailSession(email = email, token = token, hiddenEmail = "")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Fall back cleanly if the upstream provider rejects the custom domain
+            return generateRandomEmail(isAborted)
+        }
+    }
+
+    suspend fun generateRandomEmail(isAborted: () -> Boolean = { false }): TempMailSession {
+        val startCursor = synchronized(stateLock) {
+            domainCursor = if (domainCursor < 0) {
+                random.nextInt(DOMAINS.size)
+            } else {
+                (domainCursor + 1 + random.nextInt(DOMAINS.size - 1)) % DOMAINS.size
+            }
+            domainCursor
+        }
+
+        var lastError: Throwable? = null
+        for (i in DOMAINS.indices) {
+            if (isAborted()) throw CancellationException("Aborted")
+            val domain = DOMAINS[(startCursor + i) % DOMAINS.size]
+            var email = synchronized(stateLock) {
+                var candidate = "${createRandomUsername()}@$domain"
+                var guard = 0
+                while (usedEmailsInSession.contains(candidate.lowercase()) && guard < 12) {
+                    candidate = "${createRandomUsername()}@$domain"
+                    guard++
+                }
+                usedEmailsInSession.add(candidate.lowercase())
+                candidate
+            }
+            val token = ""
+            try {
+                val url = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+                val raw = fetchJsonWithRetry(url, token, MAX_RETRIES, isAborted)
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("{")) {
+                    val obj = JSONObject(trimmed)
+                    if (obj.has("result") && !obj.optBoolean("result", true)) {
+                        val errMsg = obj.optJSONObject("err")?.optString("msg")
+                            ?: "TempMail Plus error"
+                        throw IllegalStateException(errMsg)
+                    }
+                }
+                val existingMails = extractMailArray(trimmed)
+                if (existingMails.isNotEmpty() && i < 4) {
+                    continue
+                }
+                return TempMailSession(email = email, token = token, hiddenEmail = "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("Failed to initialize TempMail Plus inbox")
+    }
+
+    suspend fun getInboxMailIds(
+        email: String,
+        token: String = "",
+        isAborted: () -> Boolean = { false }
+    ): List<String> {
+        if (email.isBlank()) return emptyList()
+        return try {
+            val url = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+            val raw = fetchJsonWithRetry(url, token, 1, isAborted)
+            extractMailArray(raw).mapNotNull { mailIdOf(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchMailDetail(
+        mailId: String,
+        token: String,
+        email: String,
+        isAborted: () -> Boolean
+    ): JSONObject? {
+        val url = "$BASE_URL/api/mails/${enc(mailId)}?email=${enc(email)}&epin=${enc(token)}"
+        val raw = fetchJsonWithRetry(url, token, MAX_RETRIES, isAborted)
+        return try {
+            JSONObject(raw)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun waitForCode(
+        email: String,
+        token: String = "",
+        timeoutMs: Long = 120_000L,
+        excludeIds: Set<String> = emptySet(),
+        isAborted: () -> Boolean = { false }
+    ): String? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val checkedNoCodeIds = HashSet<String>()
+
+        while (System.currentTimeMillis() < deadline) {
+            if (isAborted()) return null
+            try {
+                val listUrl = "$BASE_URL/api/mails?email=${enc(email)}&limit=20&epin=${enc(token)}"
+                val rawListJson = fetchJsonWithRetry(listUrl, token, MAX_RETRIES, isAborted)
+                val sortedMails = extractMailArray(rawListJson).sortedByDescending {
+                    mailIdOf(it)?.toLongOrNull() ?: 0L
+                }
+
+                val freshItems = sortedMails.filter { item ->
+                    val id = mailIdOf(item)
+                    id == null || (!excludeIds.contains(id) && !checkedNoCodeIds.contains(id))
+                }
+
+                val detailCache = HashMap<String, Pair<JSONObject, Boolean>>()
+                suspend fun getFullDetail(item: JSONObject): Pair<JSONObject, Boolean> {
+                    val id = mailIdOf(item)
+                    if (id != null && detailCache.containsKey(id)) {
+                        return detailCache[id]!!
+                    }
+                    var detail = item
+                    var fetchedOk = false
+                    if (id != null) {
+                        try {
+                            val d = fetchMailDetail(id, token, email, isAborted)
+                            if (d != null) {
+                                val merged = JSONObject(item.toString())
+                                val keys = d.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    merged.put(k, d.get(k))
+                                }
+                                detail = merged
+                                fetchedOk = true
+                            }
+                        } catch (_: Throwable) {}
+                        detailCache[id] = detail to fetchedOk
+                    }
+                    return detail to fetchedOk
+                }
+
+                for (item in freshItems) {
+                    val (detail, _) = getFullDetail(item)
+                    if (isTargetServiceMail(detail)) {
+                        extractSixDigitCode(detail)?.let { return it }
+                    }
+                }
+
+                for (item in freshItems) {
+                    val id = mailIdOf(item)
+                    val (detail, fetchedOk) = getFullDetail(item)
+                    extractSixDigitCode(detail)?.let { return it }
+                    if (fetchedOk && id != null) {
+                        checkedNoCodeIds.add(id)
+                    }
+                }
+            } catch (e: CancellationException) {
+                return null
+            } catch (_: Throwable) {
+                // Continue polling until deadline
+            }
+
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) break
+            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(250).toLong()
+            if (!interruptibleSleep(min(interval, remaining), isAborted)) {
+                return null
+            }
+        }
+        return null
+    }
+
+    private fun stripHtml(html: String?): String {
+        if (html.isNullOrBlank()) return ""
+        return html
+            .replace(STYLE_TAG_REGEX, " ")
+            .replace(SCRIPT_TAG_REGEX, " ")
+            .replace(HTML_TAG_REGEX, " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+    }
+
+    private fun decodeBasicEntities(str: String): String {
+        return str
+            .replace("&nbsp;", " ", ignoreCase = true)
+            .replace(NUMERIC_ENTITY_REGEX) { match ->
+                val code = match.groupValues[1].toIntOrNull()
+                if (code != null && code in 1..0xFFFF) code.toChar().toString() else match.value
+            }
+            .replace("&amp;", "&", ignoreCase = true)
+    }
+
+    private fun isTargetServiceMail(mail: JSONObject): Boolean {
+        val combined = listOf(
+            mail.optString("from"),
+            mail.optString("from_mail"),
+            mail.optString("from_name"),
+            mail.optString("sender"),
+            mail.optString("subject"),
+            mail.optString("text"),
+            stripHtml(mail.optString("html")),
+            mail.optString("body")
+        ).filter { it.isNotBlank() }.joinToString(" ").lowercase()
+
+        return combined.contains("meta ai") ||
+            combined.contains("meta.ai") ||
+            combined.contains("muse ai") ||
+            combined.contains("muse.ai") ||
+            combined.contains("facebook") ||
+            combined.contains("facebookmail") ||
+            combined.contains("accountscenter") ||
+            combined.contains("verification") ||
+            combined.contains("code") ||
+            META_WORD_REGEX.containsMatchIn(combined) ||
+            MUSE_WORD_REGEX.containsMatchIn(combined)
+    }
+
+    internal fun extractSixDigitCode(mail: JSONObject): String? {
+        val candidates = listOf(
+            mail.optString("subject"),
+            mail.optString("text"),
+            mail.optString("body"),
+            stripHtml(mail.optString("html"))
+        )
+        for (rawField in candidates) {
+            extractSixDigitCodeFromText(rawField)?.let { return it }
+        }
+        return null
+    }
+
+    internal fun extractSixDigitCodeFromText(rawField: String): String? {
+        if (rawField.isBlank()) return null
+        val normalized = if (rawField.contains("<") && rawField.contains(">")) {
+            stripHtml(rawField)
+        } else {
+            rawField
+        }
+        val field = decodeBasicEntities(normalized)
+        val contextual = CONTEXTUAL_CODE_REGEX.find(field)
+        if (contextual != null) {
+            val digits = contextual.groupValues[1].filter { it.isDigit() }
+            if (digits.length == 6) return digits
+        }
+        val strippedColors = field.replace(HEX_COLOR_REGEX, " ")
+        val direct6 = SIX_DIGIT_REGEX.find(strippedColors)
+        if (direct6 != null) {
+            return direct6.value
+        }
+        return null
+    }
+
+    private class RateLimitHttpException(
+        val code: Int,
+        val retryAfterMs: Long,
+        message: String
+    ) : RuntimeException(message)
+}

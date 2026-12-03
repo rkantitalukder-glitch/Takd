@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "License": {
+      "title": "License",
+      "description": "A software license key issued for unlocking and device-binding the AutoTask app.",
+      "type": "object",
+      "properties": {
+        "keyCode": {
+          "type": "string",
+          "description": "Unique uppercase license key string matching the document ID."
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["10M", "20M", "7D", "15D", "30D", "90D", "LT", "LIFETIME"],
+          "description": "Subscription tier for the license key."
+        },
+        "durationDays": {
+          "type": "integer",
+          "description": "Number of validity days upon activation (0 for LIFETIME)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unused", "active", "revoked"],
+          "description": "Current lifecycle status of the license key."
+        },
+        "maxDevices": {
+          "type": "integer",
+          "description": "Maximum number of device IDs allowed to bind to this license."
+        },
+        "boundDeviceIds": {
+          "type": "array",
+          "description": "List of Android device IDs bound to this license."
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who activated the key (empty when unused)."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Google email of the user who activated the key."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who generated this license key."
+        },
+        "expiresAtEpochMs": {
+          "type": "integer",
+          "description": "UTC epoch milliseconds when the license expires (0 for LIFETIME or unused)."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional admin label or buyer note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "keyCode",
+        "plan",
+        "durationDays",
+        "status",
+        "maxDevices",
+        "boundDeviceIds",
+        "ownerUid",
+        "ownerEmail",
+        "createdByUid",
+        "expiresAtEpochMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized license administrator entry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Admin user UID."
+        },
+        "email": {
+          "type": "string",
+          "description": "Admin email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "TelegramConfig": {
+      "title": "TelegramConfig",
+      "description": "Admin-managed Telegram channel configuration displayed to users for joining.",
+      "type": "object",
+      "properties": {
+        "channelTitle": {
+          "type": "string",
+          "description": "Display title of the Telegram channel."
+        },
+        "channelUrl": {
+          "type": "string",
+          "description": "Normalized Telegram channel URL or invite link (e.g. https://t.me/...)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short message explaining why users should join the channel."
+        },
+        "requireJoinBeforeRun": {
+          "type": "boolean",
+          "description": "Whether users are prompted to open/join the channel before starting Runner."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin who updated the config."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "channelTitle",
+        "channelUrl",
+        "description",
+        "requireJoinBeforeRun",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/licenses/{licenseKey}": {
+      "schema": { "$ref": "#/entities/License" },
+      "description": "Issued license keys for app activation, expiry verification, and device binding."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authorized license administrators."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/TelegramConfig" },
+      "description": "Remote app configuration documents such as Telegram channel settings."
+    }
+  }
+}
