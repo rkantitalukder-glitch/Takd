@@ -146,8 +146,6 @@ object ViewportConfig {
      */
     const val VIEWPORT_LOCK_DOCUMENT_START_JS: String = """
         (function() {
-          if (window.__atViewportLocked) return;
-          window.__atViewportLocked = true;
           var LOCK_CONTENT = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover';
           var enforcing = false;
           var ensureViewportMeta = function() {
@@ -168,7 +166,7 @@ object ViewportConfig {
               if (!document.getElementById('__at_vp_style__')) {
                 var st = document.createElement('style');
                 st.id = '__at_vp_style__';
-                st.textContent = 'html, body { -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; touch-action: manipulation; overscroll-behavior-x: none; }';
+                st.textContent = 'html, body { max-width: 100vw !important; overflow-x: clip !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; touch-action: manipulation; overscroll-behavior-x: none; }';
                 head.appendChild(st);
               }
             } catch (e) {
@@ -177,33 +175,51 @@ object ViewportConfig {
             }
           };
 
+          window.__atEnsureViewport = ensureViewportMeta;
           ensureViewportMeta();
-          if (typeof document !== 'undefined') {
-            if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', ensureViewportMeta, { once: true });
-            }
+          if (window.__atViewportLocked) return;
+          window.__atViewportLocked = true;
+
+          var attachObs = function() {
+            if (window.__atVpObsAttached) return;
+            var obsTarget = document.head || document.documentElement;
+            if (!obsTarget || typeof MutationObserver === 'undefined') return;
+            window.__atVpObsAttached = true;
             try {
-              var obsTarget = document.head || document.documentElement;
-              if (obsTarget && typeof MutationObserver !== 'undefined') {
-                var vpObs = new MutationObserver(function(mutations) {
-                  for (var i = 0; i < mutations.length; i++) {
-                    var m = mutations[i];
-                    if (m.type === 'attributes' && m.target && m.target.tagName === 'META') {
+              var vpObs = new MutationObserver(function(mutations) {
+                for (var i = 0; i < mutations.length; i++) {
+                  var m = mutations[i];
+                  if (m.type === 'attributes' && m.target && m.target.tagName === 'META') {
+                    ensureViewportMeta();
+                    break;
+                  }
+                  if (m.type === 'childList') {
+                    var meta = document.querySelector('meta[name="viewport"]');
+                    if (!meta || meta.getAttribute('content') !== LOCK_CONTENT || !document.getElementById('__at_vp_style__')) {
                       ensureViewportMeta();
                       break;
                     }
-                    if (m.type === 'childList') {
-                      var meta = document.querySelector('meta[name="viewport"]');
-                      if (!meta || meta.getAttribute('content') !== LOCK_CONTENT || !document.getElementById('__at_vp_style__')) {
-                        ensureViewportMeta();
-                        break;
-                      }
-                    }
                   }
-                });
-                vpObs.observe(obsTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
-              }
+                }
+              });
+              vpObs.observe(obsTarget, { childList: true, subtree: true, attributes: true, attributeFilter: ['content'] });
             } catch (e) {}
+          };
+
+          if (typeof document !== 'undefined') {
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', function() {
+                ensureViewportMeta();
+                attachObs();
+              }, { once: true });
+            }
+            attachObs();
+            if (!window.__atVpObsAttached && typeof setTimeout === 'function') {
+              setTimeout(function() {
+                ensureViewportMeta();
+                attachObs();
+              }, 50);
+            }
           }
         })();
     """
@@ -215,9 +231,13 @@ object ViewportConfig {
         (function() {
           try {
             var LOCK_CONTENT = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover';
-            var meta = document.querySelector('meta[name="viewport"]');
-            if (meta && meta.getAttribute('content') !== LOCK_CONTENT) {
-              meta.setAttribute('content', LOCK_CONTENT);
+            if (typeof window.__atEnsureViewport === 'function') {
+              window.__atEnsureViewport();
+            } else {
+              var meta = document.querySelector('meta[name="viewport"]');
+              if (meta && meta.getAttribute('content') !== LOCK_CONTENT) {
+                meta.setAttribute('content', LOCK_CONTENT);
+              }
             }
             if (window.scrollX && window.scrollX !== 0) {
               window.scrollTo(0, window.scrollY || window.pageYOffset || 0);

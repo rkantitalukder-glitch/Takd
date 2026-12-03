@@ -106,7 +106,7 @@ object WebViewLifecycleManager {
             databaseEnabled = true
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
-            loadWithOverviewMode = true
+            loadWithOverviewMode = false
             useWideViewPort = true
             layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             textZoom = 100
@@ -141,7 +141,7 @@ object WebViewLifecycleManager {
                 targetWv.settings.apply {
                     textZoom = 100
                     useWideViewPort = true
-                    loadWithOverviewMode = true
+                    loadWithOverviewMode = false
                     setSupportZoom(false)
                     builtInZoomControls = false
                     displayZoomControls = false

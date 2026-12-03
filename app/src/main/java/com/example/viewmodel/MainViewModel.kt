@@ -17,6 +17,7 @@ import com.example.automation.TempMailClient
 import com.example.automation.WebViewAutomationEngine
 import com.example.data.CloudActivationResult
 import com.example.data.CloudLicense
+import com.example.data.CloudLicenseState
 import com.example.data.LicenseRepository
 import com.example.data.LocalAccountStore
 import com.example.data.TelegramConfigRepository
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -78,7 +80,7 @@ class MainViewModel(
 
     val anyTabRunning: StateFlow<Boolean> = _tabStates
         .map { tabs -> tabs.any { it.isRunning } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val totalCompletedCount: StateFlow<Int> = _tabStates
         .map { tabs -> tabs.sumOf { it.completedCount } }
@@ -234,7 +236,7 @@ class MainViewModel(
             while (isActive) {
                 delay(1_000L)
                 val status = currentLicenseStatus()
-                if (!status.isValid && anyTabRunning.value) {
+                if (!status.isValid && _tabStates.value.any { it.isRunning }) {
                     stopAllTabs()
                     val msg = status.errorMessage ?: "License expired — automation stopped."
                     _licenseNotice.value = msg to true
@@ -242,6 +244,47 @@ class MainViewModel(
                 }
             }
         }
+        val repo = licenseRepository
+        if (repo != null && currentUser.isSignedIn) {
+            viewModelScope.launch {
+                _activeLicenseRecord
+                    .map { it.key.trim() }
+                    .distinctUntilChanged()
+                    .flatMapLatest { activeKey ->
+                        if (activeKey.isBlank()) {
+                            flowOf<CloudLicenseState>(CloudLicenseState.Unavailable("No active license"))
+                        } else {
+                            repo.observeLicenseStatus(
+                                keyCode = activeKey,
+                                deviceId = deviceId,
+                                uid = currentUser.uid
+                            )
+                        }
+                    }
+                    .collect { cloudState ->
+                        when (cloudState) {
+                            is CloudLicenseState.Deleted -> {
+                                revokeLocalLicenseAndStop("License key was deleted by Admin — automation stopped.")
+                            }
+                            is CloudLicenseState.Revoked -> {
+                                revokeLocalLicenseAndStop(cloudState.reason)
+                            }
+                            is CloudLicenseState.Valid,
+                            is CloudLicenseState.Unavailable -> Unit
+                        }
+                    }
+            }
+        }
+    }
+
+    private suspend fun revokeLocalLicenseAndStop(reason: String) {
+        stopAllTabs()
+        hasLocalLicenseOverride = true
+        val prev = _activeLicenseRecord.value
+        _activeLicenseRecord.value = StoredLicenseRecord(history = prev.history)
+        _licenseNotice.value = reason to true
+        appendTabLog(_activeTabIndex.value, reason, isError = true)
+        localAccountStore.clearActivatedLicense()
     }
 
     private fun isCurrentlyAdmin(): Boolean =
@@ -386,17 +429,14 @@ class MainViewModel(
                     )
                 ) {
                     is CloudActivationResult.Rejected -> {
-                        if (anyTabRunning.value) stopAllTabs()
-                        val currentHist = _activeLicenseRecord.value.history
-                        _activeLicenseRecord.value = StoredLicenseRecord(history = currentHist)
-                        localAccountStore.clearActivatedLicense()
-                        _licenseNotice.value = cloudRes.reason to true
-                        appendTabLog(_activeTabIndex.value, cloudRes.reason, isError = true)
+                        revokeLocalLicenseAndStop(cloudRes.reason)
+                    }
+                    is CloudActivationResult.NotFoundInCloud -> {
+                        revokeLocalLicenseAndStop("License key was deleted or does not exist in cloud.")
                     }
                     is CloudActivationResult.Activated -> {
                         _licenseNotice.value = "Activated & verified ${parsed.label} license (${status.formatRemaining()})." to false
                     }
-                    is CloudActivationResult.NotFoundInCloud,
                     is CloudActivationResult.CloudUnavailable -> Unit
                 }
             }

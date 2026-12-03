@@ -29,6 +29,12 @@ class TempMailClient(
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 ) {
+    enum class MailServiceFilter {
+        ANY,
+        META_ONLY,
+        MUSE_ONLY
+    }
+
     companion object {
         private const val BASE_URL = "https://tempmail.plus"
         const val LLSZ_DOMAIN = "llsz.xyz"
@@ -42,10 +48,10 @@ class TempMailClient(
             "any.pink",
             "merepost.com"
         )
-        private const val DEFAULT_POLL_INTERVAL_MS = 950L
+        private const val DEFAULT_POLL_INTERVAL_MS = 550L
         private const val MAX_RETRIES = 3
         private val CONTEXTUAL_CODE_REGEX = Regex(
-            "(?:code(?:\\s+is)?|otp|verification|confirm(?:ation)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6}|\\d{3}[\\s-]\\d{3})\\b",
+            "(?:code(?:\\s+is)?|otp|passcode|login\\s+code|sign[-\\s]?in\\s+code|one[-\\s]?time\\s+(?:code|passcode)|verification(?:\\s+code)?|confirm(?:ation)?(?:\\s+code)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6}|\\d{3}[\\s-]\\d{3})\\b",
             RegexOption.IGNORE_CASE
         )
         private val HEX_COLOR_REGEX = Regex("#[0-9a-f]{6}\\b", RegexOption.IGNORE_CASE)
@@ -182,6 +188,12 @@ class TempMailClient(
         return s.ifEmpty { null }
     }
 
+    fun isTempMailDomain(email: String): Boolean {
+        val domain = email.trim().substringAfter('@', "").lowercase()
+        if (domain.isBlank()) return false
+        return domain == LLSZ_DOMAIN || DOMAINS.any { it.equals(domain, ignoreCase = true) }
+    }
+
     fun createLlszEmailAddress(): String = synchronized(stateLock) {
         var candidate = "${createRandomUsername()}@$LLSZ_DOMAIN"
         var guard = 0
@@ -305,6 +317,7 @@ class TempMailClient(
         token: String = "",
         timeoutMs: Long = 120_000L,
         excludeIds: Set<String> = emptySet(),
+        serviceFilter: MailServiceFilter = MailServiceFilter.ANY,
         isAborted: () -> Boolean = { false }
     ): String? {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -351,17 +364,26 @@ class TempMailClient(
                     return detail to fetchedOk
                 }
 
+                // Pass 1: Exact service-matched emails (e.g. strictly Muse for MUSE_ONLY, strictly Meta for META_ONLY)
                 for (item in freshItems) {
                     val (detail, _) = getFullDetail(item)
-                    if (isTargetServiceMail(detail)) {
+                    if (matchesServiceFilter(detail, serviceFilter)) {
                         extractSixDigitCode(detail)?.let { return it }
                     }
                 }
 
+                // Pass 2: Strict non-conflicting fallback only (never leak a Meta OTP into MUSE_ONLY or vice versa)
                 for (item in freshItems) {
                     val id = mailIdOf(item)
                     val (detail, fetchedOk) = getFullDetail(item)
-                    extractSixDigitCode(detail)?.let { return it }
+                    val allowFallback = when (serviceFilter) {
+                        MailServiceFilter.ANY -> true
+                        MailServiceFilter.MUSE_ONLY -> !hasMetaSignal(detail) && isGenericOtpEmail(detail)
+                        MailServiceFilter.META_ONLY -> !hasMuseSignal(detail) && isGenericOtpEmail(detail)
+                    }
+                    if (allowFallback) {
+                        extractSixDigitCode(detail)?.let { return it }
+                    }
                     if (fetchedOk && id != null) {
                         checkedNoCodeIds.add(id)
                     }
@@ -374,7 +396,7 @@ class TempMailClient(
 
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0L) break
-            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(250).toLong()
+            val interval = DEFAULT_POLL_INTERVAL_MS + random.nextInt(150).toLong()
             if (!interruptibleSleep(min(interval, remaining), isAborted)) {
                 return null
             }
@@ -402,18 +424,96 @@ class TempMailClient(
             .replace("&amp;", "&", ignoreCase = true)
     }
 
-    private fun isTargetServiceMail(mail: JSONObject): Boolean {
-        val combined = listOf(
-            mail.optString("from"),
-            mail.optString("from_mail"),
-            mail.optString("from_name"),
-            mail.optString("sender"),
-            mail.optString("subject"),
-            mail.optString("text"),
-            stripHtml(mail.optString("html")),
-            mail.optString("body")
-        ).filter { it.isNotBlank() }.joinToString(" ").lowercase()
+    private fun buildNormalizedMailHeader(mail: JSONObject): String = listOf(
+        mail.optString("from"),
+        mail.optString("from_mail"),
+        mail.optString("from_name"),
+        mail.optString("sender"),
+        mail.optString("subject")
+    ).filter { it.isNotBlank() }.joinToString(" ").lowercase()
 
+    private fun buildNormalizedMailAll(mail: JSONObject): String = listOf(
+        mail.optString("from"),
+        mail.optString("from_mail"),
+        mail.optString("from_name"),
+        mail.optString("sender"),
+        mail.optString("subject"),
+        mail.optString("text"),
+        stripHtml(mail.optString("html")),
+        mail.optString("body")
+    ).filter { it.isNotBlank() }.joinToString(" ").lowercase()
+
+    internal fun hasMetaSignal(mail: JSONObject): Boolean {
+        val header = buildNormalizedMailHeader(mail)
+        val combined = buildNormalizedMailAll(mail)
+        val strongMetaSender = header.contains("facebook") ||
+            header.contains("facebookmail") ||
+            header.contains("accountscenter") ||
+            header.contains("meta.ai") ||
+            header.contains("@meta.com") ||
+            header.contains("meta ai") ||
+            header.contains("meta account") ||
+            header.contains("instagram")
+        val strongMetaBody = combined.contains("facebookmail") ||
+            combined.contains("accountscenter.meta.com") ||
+            combined.contains("meta.ai") ||
+            combined.contains("meta ai") ||
+            combined.contains("meta account") ||
+            combined.contains("confirm your meta") ||
+            (combined.contains("facebook") && !combined.contains("muse"))
+        if (strongMetaSender || strongMetaBody) return true
+        return !hasMuseSignal(mail) && META_WORD_REGEX.containsMatchIn(combined)
+    }
+
+    internal fun hasMuseSignal(mail: JSONObject): Boolean {
+        val header = buildNormalizedMailHeader(mail)
+        val combined = buildNormalizedMailAll(mail)
+        return header.contains("muse.ai") ||
+            header.contains("muse ai") ||
+            header.contains("@muse") ||
+            MUSE_WORD_REGEX.containsMatchIn(header) ||
+            combined.contains("muse.ai") ||
+            combined.contains("muse ai") ||
+            combined.contains("sign in to muse") ||
+            combined.contains("welcome to muse") ||
+            combined.contains("muse verification") ||
+            MUSE_WORD_REGEX.containsMatchIn(combined)
+    }
+
+    private fun isGenericOtpEmail(mail: JSONObject): Boolean {
+        val combined = buildNormalizedMailAll(mail)
+        return combined.contains("one-time") ||
+            combined.contains("passcode") ||
+            combined.contains("login code") ||
+            combined.contains("sign-in code") ||
+            combined.contains("verification code") ||
+            combined.contains("security code")
+    }
+
+    internal fun matchesServiceFilter(mail: JSONObject, filter: MailServiceFilter): Boolean {
+        val header = buildNormalizedMailHeader(mail)
+        return when (filter) {
+            MailServiceFilter.MUSE_ONLY -> {
+                val explicitMetaSender = header.contains("facebook") ||
+                    header.contains("facebookmail") ||
+                    header.contains("accountscenter") ||
+                    header.contains("meta.ai") ||
+                    header.contains("@meta.com") ||
+                    header.contains("meta account") ||
+                    header.contains("meta ai")
+                if (explicitMetaSender && !header.contains("muse")) return false
+                hasMuseSignal(mail) && !hasMetaSignal(mail)
+            }
+            MailServiceFilter.META_ONLY -> {
+                if (header.contains("muse.ai") || header.contains("muse ai")) return false
+                hasMetaSignal(mail) && !hasMuseSignal(mail)
+            }
+            MailServiceFilter.ANY -> isTargetServiceMail(mail)
+        }
+    }
+
+    private fun isTargetServiceMail(mail: JSONObject): Boolean {
+        val combined = buildNormalizedMailAll(mail)
         return combined.contains("meta ai") ||
             combined.contains("meta.ai") ||
             combined.contains("muse ai") ||
@@ -434,25 +534,40 @@ class TempMailClient(
             mail.optString("body"),
             stripHtml(mail.optString("html"))
         )
+        // Prioritize explicit OTP/code contextual phrases across ALL fields before falling back to bare 6-digit scans
+        for (rawField in candidates) {
+            extractContextualSixDigitCode(rawField)?.let { return it }
+        }
         for (rawField in candidates) {
             extractSixDigitCodeFromText(rawField)?.let { return it }
         }
         return null
     }
 
-    internal fun extractSixDigitCodeFromText(rawField: String): String? {
-        if (rawField.isBlank()) return null
+    private fun normalizeFieldForCodeScan(rawField: String): String {
         val normalized = if (rawField.contains("<") && rawField.contains(">")) {
             stripHtml(rawField)
         } else {
             rawField
         }
-        val field = decodeBasicEntities(normalized)
+        return decodeBasicEntities(normalized)
+    }
+
+    private fun extractContextualSixDigitCode(rawField: String): String? {
+        if (rawField.isBlank()) return null
+        val field = normalizeFieldForCodeScan(rawField)
         val contextual = CONTEXTUAL_CODE_REGEX.find(field)
         if (contextual != null) {
             val digits = contextual.groupValues[1].filter { it.isDigit() }
             if (digits.length == 6) return digits
         }
+        return null
+    }
+
+    internal fun extractSixDigitCodeFromText(rawField: String): String? {
+        if (rawField.isBlank()) return null
+        val field = normalizeFieldForCodeScan(rawField)
+        extractContextualSixDigitCode(field)?.let { return it }
         val strippedColors = field.replace(HEX_COLOR_REGEX, " ")
         val direct6 = SIX_DIGIT_REGEX.find(strippedColors)
         if (direct6 != null) {

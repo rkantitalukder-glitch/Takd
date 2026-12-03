@@ -142,6 +142,7 @@ private class TabWebContainer(
     private var lastSyncedSh: Int = -1
     private var lastSyncedHostW: Int = -1
     private var lastSyncedSplit: Boolean? = null
+    private var lastSyncedWebViewRef: java.lang.ref.WeakReference<WebView>? = null
     var hostWidthPx: Int = 0
     private val pendingScaleSync = Runnable { syncWebViewScale() }
 
@@ -177,8 +178,8 @@ private class TabWebContainer(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(AndroidColor.parseColor("#0D1526"))
-            setPadding(context.dpPx(5f), context.dpPx(3f), context.dpPx(4f), context.dpPx(3f))
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(33f))
+            setPadding(context.dpPx(4f), context.dpPx(2.5f), context.dpPx(3f), context.dpPx(2.5f))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dpPx(30f))
             setOnClickListener { onSelectPane?.invoke() }
         }
 
@@ -187,30 +188,31 @@ private class TabWebContainer(
                 shape = GradientDrawable.OVAL
                 setColor(AndroidColor.parseColor("#64748B"))
             }
-            layoutParams = LayoutParams(context.dpPx(7f), context.dpPx(7f)).apply {
-                marginEnd = context.dpPx(4f)
+            layoutParams = LayoutParams(context.dpPx(6.5f), context.dpPx(6.5f)).apply {
+                marginEnd = context.dpPx(3f)
             }
         }
 
         titleView = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(AndroidColor.parseColor("#E2E8F0"))
             isSingleLine = true
             maxLines = 1
             includeFontPadding = false
+            minWidth = 0
             ellipsize = TextUtils.TruncateAt.END
             text = "T${tabIndex + 1}"
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = context.dpPx(2f)
+                marginEnd = context.dpPx(1.5f)
             }
         }
 
         countPill = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(accentColor)
-            setPadding(context.dpPx(4.5f), context.dpPx(1.5f), context.dpPx(4.5f), context.dpPx(1.5f))
+            setPadding(context.dpPx(3.5f), context.dpPx(1f), context.dpPx(3.5f), context.dpPx(1f))
             background = GradientDrawable().apply {
                 setColor(accentFillColor)
                 cornerRadius = context.dpPx(5f).toFloat()
@@ -220,7 +222,7 @@ private class TabWebContainer(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginEnd = context.dpPx(2f)
+                marginEnd = context.dpPx(1.5f)
             }
         }
 
@@ -291,20 +293,24 @@ private class TabWebContainer(
             }
         }
 
-    fun syncWebViewScale() {
+    fun syncWebViewScale(force: Boolean = false) {
         val wv = (0 until webSlot.childCount).firstNotNullOfOrNull { webSlot.getChildAt(it) as? WebView } ?: return
         if (WebViewLifecycleManager.isDestroyed(wv)) return
         val sw = webSlot.width
         val sh = webSlot.height
         if (sw <= 0 || sh <= 0) return
         val effectiveHostW = if (hostWidthPx > 0) hostWidthPx else (parent as? View)?.width ?: 0
-        if (lastSyncedSplit == splitScaleActive &&
+        val sameWebView = lastSyncedWebViewRef?.get() === wv
+        if (!force &&
+            sameWebView &&
+            lastSyncedSplit == splitScaleActive &&
             abs(sw - lastSyncedSw) <= 4 &&
             abs(sh - lastSyncedSh) <= 4 &&
             abs(effectiveHostW - lastSyncedHostW) <= 4
         ) {
             return
         }
+        lastSyncedWebViewRef = java.lang.ref.WeakReference(wv)
         lastSyncedSw = sw
         lastSyncedSh = sh
         lastSyncedHostW = effectiveHostW
@@ -349,7 +355,7 @@ private class TabWebContainer(
         onClick: () -> Unit
     ): TextView = TextView(context).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f)
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         isSingleLine = true
@@ -357,17 +363,17 @@ private class TabWebContainer(
         includeFontPadding = false
         ellipsize = null
         setTextColor(fgColor)
-        setPadding(context.dpPx(4f), context.dpPx(2.5f), context.dpPx(4f), context.dpPx(2.5f))
-        minWidth = context.dpPx(32f)
+        setPadding(context.dpPx(3.5f), context.dpPx(2f), context.dpPx(3.5f), context.dpPx(2f))
+        minWidth = 0
         background = GradientDrawable().apply {
             setColor(bgColor)
-            cornerRadius = context.dpPx(5f).toFloat()
+            cornerRadius = context.dpPx(4.5f).toFloat()
         }
         layoutParams = LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
-            marginStart = context.dpPx(2f)
+            marginStart = context.dpPx(1.5f)
         }
         setOnClickListener { onClick() }
     }
@@ -382,9 +388,13 @@ private class TabWebContainer(
             return
         }
         val stepText = if (tab.isRunning) tab.currentStep.label else "Idle"
-        if (lastStepText != stepText) {
+        if (lastStepText != stepText || lastIsSplitView != isSplitView) {
             lastStepText = stepText
-            titleView.text = if (tab.isRunning) "T${tabIndex + 1}·$stepText" else "T${tabIndex + 1}"
+            titleView.text = if (!isSplitView && tab.isRunning) {
+                "T${tabIndex + 1}·$stepText"
+            } else {
+                "T${tabIndex + 1}"
+            }
         }
         if (lastCompletedCount != tab.completedCount) {
             lastCompletedCount = tab.completedCount
@@ -477,9 +487,11 @@ private class MultiPaneLayout(context: Context) : FrameLayout(context) {
             val rowH = ((h - gapPx) / 2).coerceAtLeast(1)
             val bottomH = (h - rowH - gapPx).coerceAtLeast(1)
             for (i in 0 until childCount) {
-                val cw = if (i % 2 == 0) colW else rightW
-                val ch = if (i < 2) rowH else bottomH
-                getChildAt(i).measure(
+                val child = getChildAt(i)
+                val slotIdx = (child as? TabWebContainer)?.tabIndex ?: i
+                val cw = if (slotIdx % 2 == 0) colW else rightW
+                val ch = if (slotIdx < 2) rowH else bottomH
+                child.measure(
                     MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY)
                 )
@@ -509,20 +521,24 @@ private class MultiPaneLayout(context: Context) : FrameLayout(context) {
             val rowH = ((h - gapPx) / 2).coerceAtLeast(1)
             val bottomH = (h - rowH - gapPx).coerceAtLeast(1)
 
-            getChildAt(0).layout(0, 0, colW, rowH)
-            getChildAt(1).layout(colW + gapPx, 0, colW + gapPx + rightW, rowH)
-            getChildAt(2).layout(0, rowH + gapPx, colW, rowH + gapPx + bottomH)
-            getChildAt(3).layout(colW + gapPx, rowH + gapPx, colW + gapPx + rightW, rowH + gapPx + bottomH)
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                val slotIdx = (child as? TabWebContainer)?.tabIndex ?: i
+                when (slotIdx) {
+                    0 -> child.layout(0, 0, colW, rowH)
+                    1 -> child.layout(colW + gapPx, 0, colW + gapPx + rightW, rowH)
+                    2 -> child.layout(0, rowH + gapPx, colW, rowH + gapPx + bottomH)
+                    else -> child.layout(colW + gapPx, rowH + gapPx, colW + gapPx + rightW, rowH + gapPx + bottomH)
+                }
+            }
         } else {
             for (i in 0 until childCount) {
                 getChildAt(i).layout(0, 0, w, h)
             }
         }
-        if (changed) {
-            post {
-                for (i in 0 until childCount) {
-                    (getChildAt(i) as? TabWebContainer)?.syncWebViewScale()
-                }
+        post {
+            for (i in 0 until childCount) {
+                (getChildAt(i) as? TabWebContainer)?.syncWebViewScale()
             }
         }
     }
@@ -579,12 +595,12 @@ private fun layoutMultiContainers(
     } else {
         host.containers.forEachIndexed { idx, container ->
             val isSelected = idx == safeIndex
+            val targetVisibility = if (isSelected) View.VISIBLE else View.INVISIBLE
             val targetAlpha = if (isSelected) 1f else 0f
+            if (container.visibility != targetVisibility) container.visibility = targetVisibility
             if (container.alpha != targetAlpha) container.alpha = targetAlpha
-            if (container.visibility != View.VISIBLE) container.visibility = View.VISIBLE
             container.allowUserTouch = isRunnerVisible && isSelected
         }
-        host.containers.getOrNull(safeIndex)?.bringToFront()
         if (isRunnerVisible) {
             val activeWv = host.webViews.getOrNull(safeIndex)
             if (!WebViewLifecycleManager.isDestroyed(activeWv)) {
@@ -593,6 +609,9 @@ private fun layoutMultiContainers(
         }
     }
     host.root.requestLayout()
+    host.root.post {
+        host.containers.forEach { it.syncWebViewScale(force = forceRefresh) }
+    }
 }
 
 @Composable
@@ -1484,13 +1503,13 @@ fun RunnerScreen(
                             container.webSlot.addView(freshWv, 0)
                             host.webViews[idx] = freshWv
                             onAttachWebView(idx, freshWv)
-                            container.syncWebViewScale()
+                            container.syncWebViewScale(force = true)
                             if (!WebViewLifecycleManager.isDestroyed(freshWv)) {
                                 runCatching { freshWv.onResume() }
                             }
                             container.webSlot.post {
                                 if (!WebViewLifecycleManager.isDestroyed(freshWv)) {
-                                    container.syncWebViewScale()
+                                    container.syncWebViewScale(force = true)
                                     runCatching {
                                         freshWv.onResume()
                                         freshWv.requestLayout()

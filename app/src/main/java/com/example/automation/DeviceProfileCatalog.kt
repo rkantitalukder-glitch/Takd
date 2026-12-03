@@ -42,12 +42,9 @@ object BrowserProfileCatalog {
                 brandName = "Brave"
             ),
             SimulatedBrowserProfile(
-                id = "whale",
-                displayName = "Naver Whale",
-                brandName = "Whale",
-                majorVersionOverride = "3",
-                fullVersionOverride = "3.6.2.2",
-                uaToken = "Whale/3.6.2.2"
+                id = "chrome_beta",
+                displayName = "Chrome Beta",
+                brandName = "Google Chrome"
             )
         ),
         // Tab 2 pool
@@ -88,20 +85,15 @@ object BrowserProfileCatalog {
                 uaToken = "EdgA/{CHROME_FULL}"
             ),
             SimulatedBrowserProfile(
-                id = "duckduckgo",
-                displayName = "DuckDuckGo",
-                brandName = "DuckDuckGo",
-                majorVersionOverride = "5",
-                fullVersionOverride = "5.224.0.0",
-                uaToken = "DuckDuckGo/5"
+                id = "edge_beta",
+                displayName = "Edge Beta",
+                brandName = "Microsoft Edge",
+                uaToken = "EdgA/{CHROME_FULL}"
             ),
             SimulatedBrowserProfile(
-                id = "ecosia",
-                displayName = "Ecosia",
-                brandName = "Ecosia",
-                majorVersionOverride = "1",
-                fullVersionOverride = "1.0.14.0",
-                uaToken = "Ecosia android/1.0"
+                id = "chromium_mobile",
+                displayName = "Chromium",
+                brandName = "Chromium"
             )
         ),
         // Tab 4 pool
@@ -115,12 +107,12 @@ object BrowserProfileCatalog {
                 uaToken = "OPR/86.2.4547.82665"
             ),
             SimulatedBrowserProfile(
-                id = "opera_gx",
-                displayName = "Opera GX",
-                brandName = "Opera GX",
-                majorVersionOverride = "2",
-                fullVersionOverride = "2.8.0.0",
-                uaToken = "OPX/2.8"
+                id = "opera_alt",
+                displayName = "Opera Touch",
+                brandName = "Opera",
+                majorVersionOverride = "88",
+                fullVersionOverride = "88.0.4612.83100",
+                uaToken = "OPR/88.0.4612.83100"
             ),
             SimulatedBrowserProfile(
                 id = "opera_beta",

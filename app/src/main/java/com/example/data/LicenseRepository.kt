@@ -56,7 +56,14 @@ sealed interface CloudActivationResult {
     data class CloudUnavailable(val message: String) : CloudActivationResult
 }
 
-class LicenseRepository(
+sealed interface CloudLicenseState {
+    data class Valid(val license: CloudLicense) : CloudLicenseState
+    data object Deleted : CloudLicenseState
+    data class Revoked(val reason: String) : CloudLicenseState
+    data class Unavailable(val message: String) : CloudLicenseState
+}
+
+open class LicenseRepository(
     private val db: FirebaseFirestore?,
     private val authProvider: () -> FirebaseAuth? = { runCatching { Firebase.auth }.getOrNull() }
 ) {
@@ -69,6 +76,63 @@ class LicenseRepository(
             null
         }
     )
+
+    open fun observeLicenseStatus(
+        keyCode: String,
+        deviceId: String,
+        uid: String
+    ): Flow<CloudLicenseState> {
+        val firestore = db ?: return flowOf(CloudLicenseState.Unavailable("Cloud database unavailable."))
+        if (keyCode.isBlank() || uid.isBlank()) {
+            return flowOf(CloudLicenseState.Unavailable("No active license or user."))
+        }
+        val path = "$COL_LICENSES/$keyCode"
+        val safeDevice = deviceId.trim().take(128).ifBlank { "android-device" }
+        return firestore.collection(COL_LICENSES)
+            .document(keyCode)
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) {
+                    if (snapshot.metadata.hasPendingWrites()) {
+                        CloudLicenseState.Unavailable("Pending local sync")
+                    } else {
+                        CloudLicenseState.Deleted
+                    }
+                } else {
+                    val license = snapshot.toObject(
+                        CloudLicense::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: return@map CloudLicenseState.Revoked("Corrupted cloud license record.")
+                    when {
+                        license.status.equals("revoked", ignoreCase = true) ->
+                            CloudLicenseState.Revoked("License key was revoked by Admin.")
+                        license.ownerUid.isNotBlank() && license.ownerUid != uid ->
+                            CloudLicenseState.Revoked("License key is bound to another account.")
+                        license.status.equals("active", ignoreCase = true) &&
+                            license.boundDeviceIds.isNotEmpty() &&
+                            !license.boundDeviceIds.contains(safeDevice) ->
+                            CloudLicenseState.Revoked("This device was removed from the license.")
+                        license.expiresAtEpochMs > 0L && System.currentTimeMillis() >= license.expiresAtEpochMs ->
+                            CloudLicenseState.Revoked("Cloud license key has expired.")
+                        else -> CloudLicenseState.Valid(license)
+                    }
+                }
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                if (authProvider()?.currentUser?.uid == uid) {
+                    handleFirestoreError(firestoreError ?: error, OperationType.GET, path)
+                }
+                if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    emit(CloudLicenseState.Revoked("License access revoked or claimed by another user."))
+                } else {
+                    emit(CloudLicenseState.Unavailable(error.localizedMessage ?: "Cloud check skipped"))
+                }
+            }
+    }
 
     fun observeAdminDocExists(uid: String): Flow<Boolean> {
         val firestore = db ?: return flowOf(false)
@@ -155,7 +219,7 @@ class LicenseRepository(
         }
     }
 
-    suspend fun activateCloudLicense(
+    open suspend fun activateCloudLicense(
         normalizedKey: String,
         deviceId: String,
         uid: String,

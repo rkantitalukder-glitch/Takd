@@ -1245,6 +1245,11 @@ class WebViewAutomationEngine(
                         view.setBackgroundColor(DARK_CANVAS_COLOR)
                         return
                     }
+                    runCatching {
+                        WebViewLifecycleManager.applyViewportReset(view)
+                        view.evaluateJavascript(ViewportConfig.VIEWPORT_LOCK_DOCUMENT_START_JS, null)
+                        view.evaluateJavascript(ViewportConfig.VIEWPORT_REASSERT_JS, null)
+                    }
                     val keepDark = lowerU == "about:blank" ||
                         lowerU.startsWith("https://localhost/") ||
                         (lowerU.contains("meta.ai") && !lowerU.contains("auth.meta.com"))
@@ -1272,12 +1277,12 @@ class WebViewAutomationEngine(
                 stateDetector.markHeartbeat("page_finish:${url.orEmpty()}")
                 runCatching {
                     WebViewLifecycleManager.applyViewportReset(view)
+                    view.evaluateJavascript(ViewportConfig.VIEWPORT_LOCK_DOCUMENT_START_JS, null)
                     view.evaluateJavascript(ViewportConfig.VIEWPORT_REASSERT_JS, null)
                 }
                 if (!documentStartStealthActive) {
                     runCatching {
                         val (chromeFull, chromeMajor) = getChromeVersions(view.context)
-                        view.evaluateJavascript(ViewportConfig.VIEWPORT_LOCK_DOCUMENT_START_JS, null)
                         view.evaluateJavascript(
                             activeDeviceProfile.buildDocumentStartStealthJs(
                                 chromeFullVersion = chromeFull,
@@ -1621,15 +1626,15 @@ class WebViewAutomationEngine(
         metaEntryMutex.withLock {
             checkNotStopped()
             val now = System.currentTimeMillis()
-            val recentGlobalDenial = (now - lastGlobalAccessDeniedAtMs) < 30_000L
+            val recentGlobalDenial = (now - lastGlobalAccessDeniedAtMs) < 25_000L
             val requiredGapMs = when {
                 afterAccessDenied || recentGlobalDenial ->
-                    4_500L + (denialStreak.coerceIn(0, 5) * 1_600L)
-                else -> 2_100L
+                    2_800L + (denialStreak.coerceIn(0, 5) * 1_100L)
+                else -> 900L
             }
             val elapsed = now - lastMetaEntryAtMs
             if (lastMetaEntryAtMs > 0L && elapsed < requiredGapMs) {
-                waitTick((requiredGapMs - elapsed) + Random.nextLong(350L, 850L))
+                waitTick((requiredGapMs - elapsed) + Random.nextLong(120L, 280L))
             }
             lastMetaEntryAtMs = System.currentTimeMillis()
         }
@@ -2271,13 +2276,13 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            val pollGap = if (isPageLoading) 160L else 110L
+            val pollGap = if (isPageLoading) 95L else 55L
             waitTick(rem.coerceAtMost(pollGap))
         }
         return null
     }
 
-    private suspend fun clickElement(targets: List<String>, waitForEnabledMs: Long = 4000L): JSONObject {
+    private suspend fun clickElement(targets: List<String>, waitForEnabledMs: Long = 3500L): JSONObject {
         val clickScript = SmartDomEngine.buildClickElementJs(targets)
         val deadline = System.currentTimeMillis() + waitForEnabledMs
         var lastError = "Clickable element not found"
@@ -2287,7 +2292,7 @@ class WebViewAutomationEngine(
             val res = evalJsJson(clickScript)
             if (res != null && res.optBoolean("ok")) {
                 if (res.optBoolean("scrolled")) {
-                    delay(35L)
+                    delay(20L)
                     val refreshed = measureElementCenterNoScroll(targets)
                     if (refreshed != null && refreshed.optBoolean("ok")) {
                         refreshed.put("preUrl", res.optString("preUrl", ""))
@@ -2307,7 +2312,7 @@ class WebViewAutomationEngine(
             }
             val rem = deadline - System.currentTimeMillis()
             if (rem <= 0L) break
-            waitTick(rem.coerceAtMost(120L))
+            waitTick(rem.coerceAtMost(55L))
         }
         throw IllegalStateException(lastError)
     }
@@ -2315,7 +2320,7 @@ class WebViewAutomationEngine(
     private suspend fun measureElementCenter(targets: List<String>): JSONObject? {
         val firstPass = evalJsJson(SmartDomEngine.buildMeasureElementJs(targets, allowScroll = true))
         if (firstPass != null && firstPass.optBoolean("ok") && firstPass.optBoolean("scrolled")) {
-            delay(35L)
+            delay(20L)
             return measureElementCenterNoScroll(targets) ?: firstPass
         }
         return firstPass
@@ -2341,10 +2346,10 @@ class WebViewAutomationEngine(
         clickTargets: List<String>,
         nextTargets: List<String>,
         maxClicks: Int = 8,
-        perClickWaitMs: Long = 2_600L,
+        perClickWaitMs: Long = 2_000L,
         finalPollMs: Long = LONG_POLL_MS
     ) {
-        if (waitForElement(nextTargets, 80L) != null) return
+        if (waitForElement(nextTargets, 55L) != null) return
         val dismissOverlays = listOf(
             "Decline optional cookies",
             "Only allow essential cookies",
@@ -2357,7 +2362,7 @@ class WebViewAutomationEngine(
             checkNotStopped()
             stateDetector.markHeartbeat("click_try:$clickTry")
             if (isPageLoading) {
-                waitForLoadingToFinish(4_000L)
+                waitForLoadingToFinish(3_500L)
             }
             if (lastMainFrameError != null || lastMainFrameHttpStatus >= 500) {
                 recoverFromNetworkErrorIfNeeded()
@@ -2365,23 +2370,23 @@ class WebViewAutomationEngine(
             val (limited, reason) = detectRateLimitOrBlock()
             if (limited) throw IllegalStateException("Rate limit detected ($reason)")
 
-            if (waitForElement(nextTargets, 90L) != null) return
+            if (waitForElement(nextTargets, 55L) != null) return
 
-            val blockingBanner = waitForElement(dismissOverlays, 75L)
+            val blockingBanner = waitForElement(dismissOverlays, 45L)
             if (blockingBanner != null &&
                 clickTargets.none { it.equals(blockingBanner, ignoreCase = true) } &&
                 nextTargets.none { it.equals(blockingBanner, ignoreCase = true) }
             ) {
-                runCatching { clickElement(listOf(blockingBanner), 900L) }
-                waitTick(140L)
-                if (waitForElement(nextTargets, 160L) != null) return
+                runCatching { clickElement(listOf(blockingBanner), 650L) }
+                waitTick(80L)
+                if (waitForElement(nextTargets, 95L) != null) return
             }
 
-            val clicked = runCatching { clickElement(clickTargets, 1400L) }.getOrNull()
+            val clicked = runCatching { clickElement(clickTargets, 1100L) }.getOrNull()
             if (clicked != null && clicked.optBoolean("ok")) {
                 val verifyScript = SmartDomEngine.buildPostClickVerifyJs(clicked, nextTargets)
                 var transitionConfirmed = false
-                val reactDeadline = System.currentTimeMillis() + 240L
+                val reactDeadline = System.currentTimeMillis() + 160L
                 while (System.currentTimeMillis() < reactDeadline) {
                     if (isPageLoading) {
                         transitionConfirmed = true
@@ -2395,14 +2400,14 @@ class WebViewAutomationEngine(
                             break
                         }
                     }
-                    delay(80L)
+                    delay(45L)
                 }
 
                 if (!transitionConfirmed && !isPageLoading) {
                     val fresh = measureElementCenter(clickTargets)?.takeIf { it.optBoolean("ok") }
                     if (fresh != null && fresh.optBoolean("onTop", true)) {
                         tapWebViewVerifiedTarget(fresh)
-                        waitTick(150L)
+                        waitTick(85L)
                         val verifyAfterTap = evalJsJson(verifyScript)
                         if (verifyAfterTap?.optBoolean("nextFound") == true) return
                         if (verifyAfterTap?.optBoolean("effectDetected") == true) {
@@ -2413,13 +2418,13 @@ class WebViewAutomationEngine(
                         val recheck = evalJsJson(verifyScript)
                         if (recheck?.optBoolean("effectDetected") != true) {
                             pressEnterOnWebView()
-                            waitTick(120L)
+                            waitTick(75L)
                         }
                     }
                 }
             }
             if (isPageLoading) {
-                waitForLoadingToFinish(perClickWaitMs.coerceAtLeast(4_000L))
+                waitForLoadingToFinish(perClickWaitMs.coerceAtLeast(3_500L))
             }
             if (waitForElement(nextTargets, perClickWaitMs) != null) return
         }
@@ -2585,12 +2590,12 @@ class WebViewAutomationEngine(
                 })();
                 """.trimIndent()
             )
-            waitTick(40L)
+            waitTick(20L)
             val liveVal = getInputValueBySelectors(selectors) ?: res?.optString("value", "").orEmpty()
             val retained = liveVal.trim() == value.trim() ||
                 (matchDigitsOnly && targetDigits.length >= 6 && liveVal.filter { it.isDigit() }.endsWith(targetDigits))
             if (retained) return
-            if (attempt < 4) waitTick(50L)
+            if (attempt < 4) waitTick(30L)
         }
         throw IllegalStateException("Input did not retain filled value")
     }
@@ -3650,17 +3655,15 @@ class WebViewAutomationEngine(
     }
 
     private suspend fun performAiGlassesWarmup(onLog: (String, Boolean) -> Unit): String {
-        val entryReferer = when (activeBrowserProfile.id) {
-            "edge" -> "https://www.bing.com/"
-            "duckduckgo" -> "https://duckduckgo.com/"
-            "ecosia" -> "https://www.ecosia.org/"
+        val entryReferer = when {
+            activeBrowserProfile.id.startsWith("edge") -> "https://www.bing.com/"
             else -> "https://www.google.com/"
         }
         val warmupTargets = when ((tabNumber + browserRotationCount + consecutiveAccessDenied) % 4) {
-            0 -> listOf("https://www.meta.com/ai-glasses/", "https://www.meta.com/")
-            1 -> listOf("https://www.meta.com/smart-glasses/", "https://www.meta.com/ai-glasses/")
-            2 -> listOf("https://www.meta.com/", "https://www.meta.com/ai-glasses/")
-            else -> listOf("https://www.meta.com/ai-glasses/shop-all/", "https://www.meta.com/ai-glasses/")
+            0 -> listOf("https://www.meta.com/ai-glasses/")
+            1 -> listOf("https://www.meta.com/smart-glasses/")
+            2 -> listOf("https://www.meta.com/")
+            else -> listOf("https://www.meta.com/ai-glasses/shop-all/")
         }
         var landedReferer = "https://www.meta.com/"
         for ((idx, warmupUrl) in warmupTargets.withIndex()) {
@@ -3669,7 +3672,7 @@ class WebViewAutomationEngine(
             val navResult = try {
                 val urlAfter = navigateAndWait(
                     url = warmupUrl,
-                    settleMs = Random.nextLong(550L, 950L),
+                    settleMs = Random.nextLong(220L, 380L),
                     extraHeaders = if (idx == 0) mapOf("Referer" to entryReferer) else mapOf("Referer" to "https://www.meta.com/")
                 )
                 Result.success(urlAfter)
@@ -3687,30 +3690,28 @@ class WebViewAutomationEngine(
 
             if (navResult.isSuccess) {
                 val liveUrl = navResult.getOrNull().orEmpty()
-                if (liveUrl.startsWith("http") && liveUrl.contains("meta.com", ignoreCase = true)) {
-                    landedReferer = liveUrl
+                landedReferer = if (liveUrl.startsWith("http") && liveUrl.contains("meta.com", ignoreCase = true)) {
+                    liveUrl
                 } else {
-                    landedReferer = warmupUrl
+                    warmupUrl
                 }
 
                 // Handle Meta cookie dialog naturally if shown on AI Glasses / Meta Store
                 val cookieBtn = runCatching {
                     waitForElement(
                         listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies"),
-                        700L
+                        320L
                     )
                 }.getOrNull()
                 if (cookieBtn != null) {
-                    runCatching { clickElement(listOf(cookieBtn), 1_000L) }
-                    waitTick(Random.nextLong(350L, 650L))
+                    runCatching { clickElement(listOf(cookieBtn), 650L) }
+                    waitTick(Random.nextLong(140L, 260L))
                 }
 
-                // Natural multi-step scroll & sensor dwell so Akamai _abck / bm_sz cookies validate cleanly
-                waitTick(Random.nextLong(700L, 1_150L))
-                runCatching { performHumanTouchScroll(scrollDown = true, distanceFraction = 0.44f, durationMs = 460L) }
-                waitTick(Random.nextLong(750L, 1_250L))
-                runCatching { performHumanTouchScroll(scrollDown = false, distanceFraction = 0.22f, durationMs = 360L) }
-                waitTick(Random.nextLong(450L, 800L))
+                // Fast natural scroll & sensor dwell so session cookies validate cleanly without delay
+                waitTick(Random.nextLong(160L, 280L))
+                runCatching { performHumanTouchScroll(scrollDown = true, distanceFraction = 0.35f, durationMs = 240L) }
+                waitTick(Random.nextLong(160L, 280L))
                 onLog("Warmup complete; entering Meta AI...", false)
                 break
             } else if (idx == warmupTargets.lastIndex) {
@@ -3782,7 +3783,7 @@ class WebViewAutomationEngine(
             }.getOrNull()
         }
         if (coords == null) {
-            delay(70)
+            delay(35)
             wv = webView?.takeIf { isUsableWebView(it) } ?: return
             coords = withContext(Dispatchers.Main) {
                 if (!isUsableWebView(wv) || wv.width < 10 || wv.height < 10) return@withContext null
@@ -3847,7 +3848,7 @@ class WebViewAutomationEngine(
                 down.recycle()
             }
         }
-        delay(Random.nextLong(38L, 68L))
+        delay(Random.nextLong(22L, 42L))
         withContext(Dispatchers.Main) {
             if (!isUsableWebView(wv)) return@withContext
             val upTime = SystemClock.uptimeMillis()
@@ -3908,8 +3909,8 @@ class WebViewAutomationEngine(
 
     private suspend fun typeDigitsViaKeyEvents(
         digits: String,
-        initialDelayMs: Long = 80L,
-        perDigitDelayMs: Long = 55L
+        initialDelayMs: Long = 40L,
+        perDigitDelayMs: Long = 28L
     ) {
         val wv = webView?.takeIf { isUsableWebView(it) } ?: return
         withContext(Dispatchers.Main) {
@@ -4033,7 +4034,7 @@ class WebViewAutomationEngine(
                 val ih = preTarget.optDouble("ih", 0.0)
                 if (cx > 0 && cy > 0 && iw > 0 && ih > 0) {
                     tapWebViewAtCssPoint(cx, cy, iw, ih)
-                    waitTick(260L)
+                    waitTick(140L)
                 }
             }
         }
@@ -4211,7 +4212,7 @@ class WebViewAutomationEngine(
             if (res?.optString("mode") == "wrong_screen") {
                 return false
             }
-            waitTick(if (slowHumanMode) 340L else 85L)
+            waitTick(if (slowHumanMode) 150L else 45L)
             val confirmEnabled = evalJsJson(
                 """
                 (function() {
@@ -6094,7 +6095,7 @@ class WebViewAutomationEngine(
                 onLog("[${currentDeviceLabel()}] Opening $entryUrl with fresh cookies & storage...", false)
                 navigateAndWait(
                     entryUrl,
-                    Random.nextLong(180L, 360L),
+                    Random.nextLong(90L, 180L),
                     extraHeaders = mapOf("Referer" to warmupReferer)
                 )
                 val (limited, reason) = detectRateLimitOrBlock()
@@ -6114,9 +6115,9 @@ class WebViewAutomationEngine(
                     ),
                     LONG_POLL_MS
                 ) ?: throw IllegalStateException("meta.ai Log in controls did not render")
-                waitTick(Random.nextLong(480L, 920L))
-                runCatching { performHumanTouchScroll(scrollDown = true, distanceFraction = 0.25f, durationMs = 280L) }
-                waitTick(Random.nextLong(280L, 540L))
+                waitTick(Random.nextLong(160L, 300L))
+                runCatching { performHumanTouchScroll(scrollDown = true, distanceFraction = 0.22f, durationMs = 200L) }
+                waitTick(Random.nextLong(110L, 210L))
                 onLog("Loaded meta.ai ($ready ready).", false)
             }
 
@@ -8183,7 +8184,7 @@ class WebViewAutomationEngine(
 
             // If checkpoint finished and landed on email OTP / edit-email before TempMail swap, return to runMetaOtpStep
             if (targetUrlAfter == null &&
-                ctx.token.isBlank() &&
+                !ctx.swappedToTempMail &&
                 !st.optBoolean("isConfirmHuman") &&
                 !st.optBoolean("isCaptchaActive") &&
                 !st.optBoolean("isSelfie") &&
@@ -8415,19 +8416,20 @@ class WebViewAutomationEngine(
             }
 
             // Fallback: OTP requested during relogin
-            if (st.optBoolean("hasOtpInput") && ctx.token.isNotBlank() && ctx.email.isNotBlank()) {
+            if (st.optBoolean("hasOtpInput") && tempMailClient.isTempMailDomain(ctx.email)) {
                 val otpCode = tempMailClient.waitForCode(
                     email = ctx.email,
                     token = ctx.token,
                     timeoutMs = 35_000L,
                     excludeIds = ctx.preOtpMailIds,
+                    serviceFilter = TempMailClient.MailServiceFilter.META_ONLY,
                     isAborted = { isStopped }
                 )
                 if (otpCode != null) {
                     onLog("Received relogin OTP: $otpCode — filling...", false)
                     fillOtpCode(otpCode)
                     runCatching { clickElement(listOf("Confirm", "Continue", "Next", "Submit"), 750L) }
-                    waitTick(110L)
+                    waitTick(85L)
                     continue
                 }
             }
@@ -8574,6 +8576,15 @@ class WebViewAutomationEngine(
                 return
             }
             if (isMetaOtpInputPresent()) {
+                if (ctx.museEmail.isBlank()) {
+                    val existingTemp = ctx.tempMailSwapEmail.ifBlank {
+                        ctx.email.takeIf { tempMailClient.isTempMailDomain(it) } ?: ""
+                    }
+                    if (existingTemp.isNotBlank()) {
+                        ctx.museEmail = existingTemp
+                        ctx.museToken = ctx.token
+                    }
+                }
                 ctx.metaOtpRequested = true
                 onLog("Meta OTP prompt detected — redirecting to Muse AI (https://muse.ai/)...", false)
                 return
@@ -8607,26 +8618,26 @@ class WebViewAutomationEngine(
 
             if (waitForElement(listOf("Continue as"), 45L) != null && !isMetaAccountChooserPage()) {
                 val contAs = runCatching { clickElement(listOf("Continue as", "Continue"), 750L) }.getOrNull()
-                waitTick(85L)
+                waitTick(65L)
                 val fresh = measureElementCenter(listOf("Continue as", "Continue"))?.takeIf { it.optBoolean("ok") } ?: contAs
                 if (fresh != null && waitForElement(listOf("Continue as"), 45L) != null) {
                     tapWebViewVerifiedTarget(fresh)
                 }
-                waitTick(90L)
+                waitTick(70L)
                 continue
             }
             if (waitForElement(META_CONFIRM_SCREEN_TARGETS, 45L) != null) {
                 val btnTargets = listOf("Confirm", "Continue", "Send code", "Get code", "Next", "button[type=\"submit\"]")
                 val res = runCatching { clickElement(btnTargets, 750L) }.getOrNull()
-                waitTick(85L)
+                waitTick(65L)
                 if (!isMetaOtpInputPresent() && res != null) {
                     val fresh = measureElementCenter(btnTargets)?.takeIf { it.optBoolean("ok") } ?: res
                     tapWebViewVerifiedTarget(fresh)
                 }
-                waitTick(90L)
+                waitTick(70L)
                 continue
             }
-            waitTick(70L)
+            waitTick(50L)
         }
 
         val fallbackUrl = getWebViewUrl()
@@ -8662,13 +8673,32 @@ class WebViewAutomationEngine(
         }
         if (ctx.museOtpCompleted) return
 
+        // Always preserve the exact TempMail email used on Meta AI (never replace it with a random inbox!)
+        val metaTempEmail = ctx.tempMailSwapEmail.ifBlank {
+            ctx.email.takeIf { tempMailClient.isTempMailDomain(it) } ?: ""
+        }
+        if (ctx.museEmail.isBlank() && metaTempEmail.isNotBlank()) {
+            ctx.museEmail = metaTempEmail
+            ctx.museToken = ctx.token
+            onLog("Using Meta AI TempMail on Muse AI: ${ctx.museEmail}", false)
+        } else if (ctx.museEmail.isBlank()) {
+            onLog("Meta did not use a TempMail — generating @${TempMailClient.LLSZ_DOMAIN} inbox for Muse AI...", false)
+            val session = tempMailClient.generateLlszPreferredEmail { isStopped }
+            ctx.museEmail = session.email
+            ctx.museToken = session.token
+            ctx.tempMailSwapEmail = session.email
+            onLog("Muse AI TempMail ready: ${ctx.museEmail}", false)
+        }
+
         val museUrl = "https://muse.ai/"
         onLog("Redirecting from Meta OTP to Muse AI ($museUrl)...", false)
-        navigateAndWait(museUrl, 360L)
+        navigateAndWait(museUrl, 180L)
 
         var musePreIds: Set<String> = emptySet()
+        var preIdsSnapshotted = false
         var emailSubmitted = false
         var lastOtpEntered = ""
+        var otpRetryCount = 0
         val deadline = System.currentTimeMillis() + 90_000L
 
         while (System.currentTimeMillis() < deadline) {
@@ -8682,16 +8712,16 @@ class WebViewAutomationEngine(
             // Clear cookie/consent banners on Muse AI
             val cookieBtn = waitForElement(
                 listOf("Decline optional cookies", "Only allow essential cookies", "Allow all cookies", "Accept all", "Accept cookies"),
-                55L
+                45L
             )
             if (cookieBtn != null) {
-                runCatching { clickElement(listOf(cookieBtn), 650L) }
-                waitTick(140L)
+                runCatching { clickElement(listOf(cookieBtn), 500L) }
+                waitTick(75L)
                 continue
             }
 
             if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
-                waitTick(220L)
+                waitTick(110L)
                 continue
             }
 
@@ -8706,8 +8736,11 @@ class WebViewAutomationEngine(
                       if (!root || typeof root.querySelectorAll !== 'function') return;
                       try { out.push.apply(out, Array.from(root.querySelectorAll(sel))); } catch(e) {}
                       var all = root.querySelectorAll('*');
-                      for (var i = 0; i < Math.min(all.length, 260); i++) {
+                      for (var i = 0; i < Math.min(all.length, 280); i++) {
                         if (all[i] && all[i].shadowRoot) visit(all[i].shadowRoot);
+                        if (all[i] && all[i].tagName === 'IFRAME') {
+                          try { if (all[i].contentDocument) visit(all[i].contentDocument); } catch(e) {}
+                        }
                       }
                     };
                     visit(document);
@@ -8732,7 +8765,7 @@ class WebViewAutomationEngine(
                     var im = (el.getAttribute('inputmode') || '').toLowerCase();
                     var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
                     return ac === 'one-time-code' || el.maxLength === 1 || el.maxLength === 6 || im === 'numeric' ||
-                      meta.includes('code') || meta.includes('otp') || meta.includes('verification') || meta.includes('digit');
+                      meta.includes('code') || meta.includes('otp') || meta.includes('passcode') || meta.includes('verification') || meta.includes('digit');
                   };
                   var hasOtpInput = inputs.some(isOtpField);
                   var hasPasswordInput = inputs.some(function(el) { return (el.type || '').toLowerCase() === 'password'; });
@@ -8742,7 +8775,7 @@ class WebViewAutomationEngine(
                     var meta = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.placeholder || '')).toLowerCase();
                     return !isOtpField(el) && t !== 'password' && (t === 'email' || ac === 'email' || meta.includes('email') || meta.includes('username'));
                   });
-                  var btns = Array.from(document.querySelectorAll('a, button, [role="button"], input[type="submit"]')).filter(isVis);
+                  var btns = queryDeep('a, button, [role="button"], input[type="submit"]').filter(isVis);
                   var btnTexts = btns.map(function(b) {
                     return (b.innerText || b.textContent || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
                   });
@@ -8754,11 +8787,22 @@ class WebViewAutomationEngine(
                   });
                   var hasOtpPhrase = body.includes('enter code') || body.includes('enter the code') ||
                     body.includes('verification code') || body.includes('check your email') ||
-                    body.includes('one-time code') || body.includes('otp');
+                    body.includes('we emailed you') || body.includes('sent a code') ||
+                    body.includes('one-time code') || body.includes('passcode') ||
+                    body.includes('6-digit') || body.includes('otp');
+                  var hasOtpError = body.includes('invalid code') || body.includes('incorrect code') ||
+                    body.includes('wrong code') || body.includes('expired code') ||
+                    body.includes('code is invalid') || body.includes('code has expired') ||
+                    body.includes('does not match') || body.includes('verification failed');
+                  var hasResendBtn = btnTexts.some(function(t) {
+                    return t.includes('resend') || t.includes('send again') || t.includes('new code');
+                  });
                   return JSON.stringify({
                     url: u,
                     hasOtpInput: hasOtpInput,
                     hasOtpPhrase: hasOtpPhrase,
+                    hasOtpError: hasOtpError,
+                    hasResendBtn: hasResendBtn,
                     hasPasswordInput: hasPasswordInput,
                     hasEmailInput: hasEmailInput,
                     hasSignOut: hasSignOut,
@@ -8769,13 +8813,15 @@ class WebViewAutomationEngine(
             )
 
             if (museState == null) {
-                waitTick(120L)
+                waitTick(65L)
                 continue
             }
 
             val curMuseUrl = museState.optString("url", "")
             val hasOtpInput = museState.optBoolean("hasOtpInput")
             val hasOtpPhrase = museState.optBoolean("hasOtpPhrase")
+            val hasOtpError = museState.optBoolean("hasOtpError")
+            val hasResendBtn = museState.optBoolean("hasResendBtn")
             val hasPasswordInput = museState.optBoolean("hasPasswordInput")
             val hasEmailInput = museState.optBoolean("hasEmailInput")
             val hasSignOut = museState.optBoolean("hasSignOut")
@@ -8789,15 +8835,35 @@ class WebViewAutomationEngine(
                     onLog("Muse AI OTP completed & returned to Meta.", false)
                     return
                 }
-                navigateAndWait(museUrl, 300L)
+                navigateAndWait(museUrl, 180L)
                 continue
             }
 
             // Already logged in cleanly after submitting email & OTP (or direct Muse session completion)
-            if (emailSubmitted && !hasOtpInput && !hasEmailInput && (hasSignOut || (!hasAuthTrigger && lastOtpEntered.isNotBlank()))) {
+            if (emailSubmitted && !hasOtpInput && !hasEmailInput && !hasOtpError &&
+                (hasSignOut || (!hasAuthTrigger && lastOtpEntered.isNotBlank()))
+            ) {
                 ctx.museOtpCompleted = true
                 onLog("Muse AI verification confirmed.", false)
                 return
+            }
+
+            // Handle wrong/expired OTP notice on Muse AI cleanly: snapshot current inbox, click Resend, and re-poll strictly MUSE_ONLY
+            if ((hasOtpInput || hasOtpPhrase) && hasOtpError && lastOtpEntered.isNotBlank() && otpRetryCount < 2) {
+                otpRetryCount++
+                onLog("Muse OTP error detected — refreshing inbox snapshot & retrying (attempt $otpRetryCount)...", false)
+                musePreIds = runCatching {
+                    tempMailClient.getInboxMailIds(ctx.museEmail, ctx.museToken) { isStopped }.toSet()
+                }.getOrDefault(musePreIds)
+                preIdsSnapshotted = true
+                lastOtpEntered = ""
+                if (hasResendBtn) {
+                    runCatching {
+                        clickElement(listOf("Resend code", "Resend", "Send again", "Send new code"), 700L)
+                    }
+                    waitTick(140L)
+                }
+                continue
             }
 
             // Step A: Open email auth modal on Muse AI if only Sign in / Log in / Continue with email is visible
@@ -8812,51 +8878,43 @@ class WebViewAutomationEngine(
                     "Sign up",
                     "Get started"
                 )
-                val res = runCatching { clickElement(authTargets, 900L) }.getOrNull()
-                waitTick(220L)
-                if (res != null && waitForElement(EMAIL_INPUT_SELECTORS, 120L) == null) {
+                val res = runCatching { clickElement(authTargets, 750L) }.getOrNull()
+                waitTick(110L)
+                if (res != null && waitForElement(EMAIL_INPUT_SELECTORS, 70L) == null) {
                     val fresh = measureElementCenter(authTargets)?.takeIf { it.optBoolean("ok") } ?: res
                     tapWebViewVerifiedTarget(fresh)
-                    waitTick(240L)
+                    waitTick(120L)
                 }
                 continue
             }
 
-            // Step B: Enter @llsz.xyz Temp Mail into Muse AI email input and submit
+            // Step B: Enter the exact Meta AI Temp Mail into Muse AI email input, snapshot inbox IDs, and submit
             if (hasEmailInput && (!emailSubmitted || !hasOtpInput)) {
-                if (ctx.museEmail.isBlank() || ctx.museToken.isBlank()) {
-                    onLog("Generating @${TempMailClient.LLSZ_DOMAIN} Temp Mail inbox for Muse AI...", false)
-                    val session = tempMailClient.generateLlszPreferredEmail { isStopped }
-                    ctx.museEmail = session.email
-                    ctx.museToken = session.token
-                    if (ctx.email.isBlank() || !ctx.email.contains("@")) {
-                        ctx.email = session.email
-                        ctx.token = session.token
-                    }
-                    musePreIds = runCatching {
-                        tempMailClient.getInboxMailIds(ctx.museEmail, ctx.museToken) { isStopped }.toSet()
-                    }.getOrDefault(emptySet())
-                    onLog("Muse AI TempMail ready: ${ctx.museEmail}", false)
-                }
                 val curEmailVal = getInputValueBySelectors(EMAIL_INPUT_SELECTORS).orEmpty().trim()
                 if (!curEmailVal.equals(ctx.museEmail, ignoreCase = true)) {
                     fillInput(EMAIL_INPUT_SELECTORS, ctx.museEmail)
-                    waitTick(90L)
+                    waitTick(45L)
                 }
                 if (hasPasswordInput) {
                     fillPasswordFieldIfVisible()
-                    waitTick(70L)
+                    waitTick(40L)
+                }
+                if (!preIdsSnapshotted && ctx.museEmail.isNotBlank()) {
+                    musePreIds = runCatching {
+                        tempMailClient.getInboxMailIds(ctx.museEmail, ctx.museToken) { isStopped }.toSet()
+                    }.getOrDefault(emptySet())
+                    preIdsSnapshotted = true
                 }
                 val submitTargets = listOf("Continue", "Send code", "Get code", "Sign in", "Log in", "Next", "Submit", "button[type=\"submit\"]")
-                val clickRes = runCatching { clickElement(submitTargets, 900L) }.getOrNull()
+                val clickRes = runCatching { clickElement(submitTargets, 750L) }.getOrNull()
                 emailSubmitted = true
-                waitTick(260L)
-                if (clickRes != null && waitForElement(EMAIL_INPUT_SELECTORS, 120L) != null) {
+                waitTick(120L)
+                if (clickRes != null && waitForElement(EMAIL_INPUT_SELECTORS, 70L) != null) {
                     val fresh = measureElementCenter(submitTargets)?.takeIf { it.optBoolean("ok") } ?: clickRes
                     tapWebViewVerifiedTarget(fresh)
-                    waitTick(180L)
+                    waitTick(90L)
                     pressEnterOnWebView()
-                    waitTick(220L)
+                    waitTick(110L)
                 }
                 continue
             }
@@ -8864,53 +8922,49 @@ class WebViewAutomationEngine(
             // Step C: Password-only step on Muse AI if shown
             if (hasPasswordInput && !hasEmailInput && !hasOtpInput) {
                 fillPasswordFieldIfVisible()
-                waitTick(90L)
+                waitTick(45L)
                 val submitTargets = listOf("Continue", "Sign in", "Log in", "Next", "Submit", "button[type=\"submit\"]")
-                val res = runCatching { clickElement(submitTargets, 850L) }.getOrNull()
-                waitTick(200L)
+                val res = runCatching { clickElement(submitTargets, 750L) }.getOrNull()
+                waitTick(100L)
                 if (res != null) {
                     val fresh = measureElementCenter(submitTargets)?.takeIf { it.optBoolean("ok") } ?: res
                     tapWebViewVerifiedTarget(fresh)
                 }
-                waitTick(220L)
+                waitTick(110L)
                 continue
             }
 
-            // Step D: Fetch Muse OTP from TempMail, enter code, confirm, and handle any Human Verification/Captcha
+            // Step D: Fetch STRICTLY Muse AI's OTP from TempMail (ignoring Meta AI emails in the shared inbox), enter code, confirm, and handle Captcha
             if (hasOtpInput || hasOtpPhrase) {
-                if (ctx.museEmail.isBlank() || ctx.museToken.isBlank()) {
-                    val session = tempMailClient.generateLlszPreferredEmail { isStopped }
-                    ctx.museEmail = session.email
-                    ctx.museToken = session.token
-                }
                 if (lastOtpEntered.isBlank()) {
-                    onLog("Polling TempMail (${ctx.museEmail}) for Muse AI OTP...", false)
+                    onLog("Polling TempMail (${ctx.museEmail}) strictly for Muse AI OTP...", false)
                     val code = tempMailClient.waitForCode(
                         email = ctx.museEmail,
                         token = ctx.museToken,
                         timeoutMs = CODE_TIMEOUT_MS,
                         excludeIds = musePreIds,
+                        serviceFilter = TempMailClient.MailServiceFilter.MUSE_ONLY,
                         isAborted = { isStopped }
                     ) ?: throw IllegalStateException("Muse AI OTP not received within timeout")
                     lastOtpEntered = code
                     onLog("Muse AI OTP received: $code — filling & confirming...", false)
                     fillOtpCode(code, slowHumanMode = true)
-                    waitTick(160L)
+                    waitTick(90L)
                 }
 
                 val otpSubmitTargets = listOf("Verify", "Confirm", "Continue", "Submit", "Next", "Sign in", "Done", "button[type=\"submit\"]")
-                val res = runCatching { clickElement(otpSubmitTargets, 850L) }.getOrNull()
-                waitTick(260L)
+                val res = runCatching { clickElement(otpSubmitTargets, 750L) }.getOrNull()
+                waitTick(130L)
                 if (handleHumanVerificationAndCaptcha(AutomationStep.MUSE_OTP_REDIRECT, onStepChanged, onLog)) {
-                    waitTick(220L)
+                    waitTick(110L)
                     continue
                 }
                 if (res != null) {
                     val fresh = measureElementCenter(otpSubmitTargets)?.takeIf { it.optBoolean("ok") } ?: res
                     tapWebViewVerifiedTarget(fresh)
-                    waitTick(180L)
+                    waitTick(90L)
                     pressEnterOnWebView()
-                    waitTick(240L)
+                    waitTick(130L)
                 }
 
                 val stillNeedsOtp = evalJsJson(
@@ -8921,12 +8975,19 @@ class WebViewAutomationEngine(
                           var r = el.getBoundingClientRect();
                           return r && r.width > 6 && r.height > 6 && !el.disabled;
                         });
-                      return JSON.stringify({ hasInput: ins.length > 0 });
+                      var body = ((document.body && document.body.innerText) || '').toLowerCase();
+                      var err = body.includes('invalid code') || body.includes('incorrect code') || body.includes('wrong code') || body.includes('expired code');
+                      return JSON.stringify({ hasInput: ins.length > 0, hasError: err });
                     })();
                     """.trimIndent()
-                )?.optBoolean("hasInput") == true
+                )
+                val otpStillVisible = stillNeedsOtp?.optBoolean("hasInput") == true
+                val otpErrorNow = stillNeedsOtp?.optBoolean("hasError") == true
 
-                if (!stillNeedsOtp && !isCaptchaChallengeActive() && !isConfirmHumanScreen()) {
+                if (otpErrorNow && otpRetryCount < 2) {
+                    continue
+                }
+                if (!otpStillVisible && !otpErrorNow && !isCaptchaChallengeActive() && !isConfirmHumanScreen()) {
                     ctx.museOtpCompleted = true
                     onLog("Muse AI OTP & Human Verification confirmed!", false)
                     return
@@ -8934,7 +8995,7 @@ class WebViewAutomationEngine(
                 continue
             }
 
-            waitTick(180L)
+            waitTick(85L)
         }
 
         if (lastOtpEntered.isNotBlank() || emailSubmitted) {

@@ -106,6 +106,8 @@ object SmartDomEngine {
               if (ph) parts.push(ph);
               var title = node.getAttribute && node.getAttribute('title');
               if (title) parts.push(title);
+              var ariaDesc = node.getAttribute && node.getAttribute('aria-description');
+              if (ariaDesc) parts.push(ariaDesc);
               if (!txt && !aria && node.querySelector) {
                 var imgAlt = node.querySelector('img[alt], svg[aria-label], svg title');
                 if (imgAlt) {

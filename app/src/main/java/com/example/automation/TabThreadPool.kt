@@ -66,7 +66,7 @@ class TabThreadPool(
 
     companion object {
         const val DEFAULT_POOL_SIZE = 4
-        const val STAGGERED_TAB_LAUNCH_DELAY_MS = 450L
+        const val STAGGERED_TAB_LAUNCH_DELAY_MS = 180L
 
         private val mainHandler = Handler(Looper.getMainLooper())
 

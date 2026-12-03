@@ -230,7 +230,7 @@ class WebViewStateDetector(
     }
 
     companion object {
-        const val DEFAULT_POLL_INTERVAL_MS = 3_000L
+        const val DEFAULT_POLL_INTERVAL_MS = 2_200L
         const val DEFAULT_WATCHDOG_TIMEOUT_MS = 120_000L
         const val CHECKPOINT_WATCHDOG_TIMEOUT_MS = 360_000L
         const val DEFAULT_MAX_RETRIES = 6
@@ -274,24 +274,24 @@ class WebViewStateDetector(
                   return lowerBody.includes(p);
                 });
                 var hasCheckpointInteractive = !!document.querySelector(
-                  'input[type="file"], table.rc-imageselect-table, [class*="imageselect" i], .recaptcha-checkbox-border, #recaptcha-anchor, iframe[src*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[src*="arkose" i], iframe[title*="recaptcha" i], iframe[title*="challenge" i]'
-                ) || lowerHref.includes('checkpoint') || lowerBody.includes("confirm that you're human") || lowerBody.includes('upload verification selfie');
-                var interactiveCount = document.querySelectorAll('button, input, a[href], select, textarea, iframe, [role="button"], [role="combobox"], [role="option"], [role="checkbox"]').length;
+                  'input[type="file"], table.rc-imageselect-table, [class*="imageselect" i], .recaptcha-checkbox-border, #recaptcha-anchor, [class*="cf-turnstile" i], [data-sitekey], iframe[src*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[src*="arkose" i], iframe[src*="challenges.cloudflare.com" i], iframe[title*="recaptcha" i], iframe[title*="challenge" i], iframe[title*="human" i]'
+                ) || lowerHref.includes('checkpoint') || lowerBody.includes("confirm that you're human") || lowerBody.includes("confirm you're human") || lowerBody.includes('verify you are human') || lowerBody.includes('upload verification selfie');
+                var interactiveCount = document.querySelectorAll('button, input, a[href], select, textarea, iframe, [role="button"], [role="combobox"], [role="option"], [role="checkbox"], [role="menuitem"]').length;
                 var bodyRect = body ? body.getBoundingClientRect() : null;
                 var rootHeight = bodyRect ? Math.round(bodyRect.height) : 0;
                 var mediaCount = document.querySelectorAll('svg, canvas, form, img, iframe').length;
                 var isJoinWaitlist = lowerBody.includes('join waitlist') || lowerBody.includes('join the waitlist') || lowerBody.includes('join wait list') || lowerBody.includes("you're on the waitlist") || lowerBody.includes('on the waitlist');
                 var isMuseHost = lowerHref.includes('muse.ai');
-                var hasOtpInput = !!document.querySelector('input[autocomplete="one-time-code"], input[maxlength="1"], input[maxlength="6"], input[name*="code" i], input[name*="otp" i], input[aria-label*="code" i], input[placeholder*="code" i]');
+                var hasOtpInput = !!document.querySelector('input[autocomplete="one-time-code"], input[inputmode="numeric"], input[maxlength="1"], input[maxlength="6"], input[name*="code" i], input[name*="otp" i], input[name*="passcode" i], input[aria-label*="code" i], input[placeholder*="code" i], input[placeholder*="otp" i], input[placeholder*="passcode" i]');
                 var hasPasswordInput = !!document.querySelector('input[type="password"]');
                 var hasEmailInput = !!document.querySelector('input[type="email"], input[inputmode="email"], input[name="email"], input[autocomplete="email"]');
-                var hasHumanCheck = lowerBody.includes("confirm that you're human") || lowerBody.includes("confirm you're human") || lowerBody.includes('human verification') || lowerBody.includes('verify you are human') || lowerBody.includes('verify that you are human') || hasCheckpointInteractive;
+                var hasHumanCheck = lowerBody.includes("confirm that you're human") || lowerBody.includes("confirm you're human") || lowerBody.includes('human verification') || lowerBody.includes('verify you are human') || lowerBody.includes('verify that you are human') || lowerBody.includes('verify you are not a robot') || hasCheckpointInteractive;
                 var hasSelfiePrompt = !!document.querySelector('input[type="file"]') || lowerBody.includes('upload verification selfie') || lowerBody.includes('upload a selfie') || lowerBody.includes('upload image');
                 return JSON.stringify({
                   url: href,
                   readyState: rs,
                   textLen: bodyText.length,
-                  lowerBodySample: lowerBody.slice(0, 420),
+                  lowerBodySample: lowerBody.slice(0, 480),
                   spinner: activeSpinner || hasLoadingPhrase,
                   hasCheckpointInteractive: hasCheckpointInteractive,
                   interactiveCount: interactiveCount,
@@ -516,6 +516,7 @@ class WebViewStateDetector(
                 norm.contains("human verification") ||
                 norm.contains("verify you are human") ||
                 norm.contains("verify that you are human") ||
+                norm.contains("verify you are not a robot") ||
                 norm.contains("select all images") ||
                 norm.contains("select all squares")
             ) {
@@ -538,10 +539,15 @@ class WebViewStateDetector(
                     norm.contains("enter the code") ||
                     norm.contains("verification code") ||
                     norm.contains("check your email") ||
+                    norm.contains("we emailed you") ||
+                    norm.contains("sent a code") ||
                     norm.contains("one-time code") ||
+                    norm.contains("one-time passcode") ||
+                    norm.contains("passcode") ||
+                    norm.contains("6-digit") ||
                     norm.contains("otp")
                 if (hasOtpPhrase) return AutomationFlowState.MUSE_AI_OTP_REQUIRED
-                if (hasEmailInput || norm.contains("sign in") || norm.contains("log in") || norm.contains("sign up") || norm.contains("continue with email")) {
+                if (hasEmailInput || norm.contains("sign in") || norm.contains("log in") || norm.contains("sign up") || norm.contains("continue with email") || norm.contains("get started")) {
                     return AutomationFlowState.MUSE_AI_AUTH_OR_EMAIL
                 }
                 return AutomationFlowState.MUSE_AI_READY
