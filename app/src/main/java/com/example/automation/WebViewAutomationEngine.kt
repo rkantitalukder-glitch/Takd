@@ -9047,9 +9047,9 @@ class WebViewAutomationEngine(
                         checkNotStopped()
                         onLog(
                             if (winIdx == 0) {
-                                "Polling TempMail (${ctx.museEmail}) for Muse AI OTP..."
+                                "Polling GrabMail.io (${ctx.museEmail}) for Muse AI OTP..."
                             } else {
-                                "Polling TempMail (${ctx.museEmail}) after Resend code (window ${winIdx + 1}/${pollWindowsMs.size})..."
+                                "Polling GrabMail.io (${ctx.museEmail}) after Resend code (window ${winIdx + 1}/${pollWindowsMs.size})..."
                             },
                             false
                         )

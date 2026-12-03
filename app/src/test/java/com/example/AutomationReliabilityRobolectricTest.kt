@@ -304,7 +304,7 @@ class AutomationReliabilityRobolectricTest {
     }
 
     @Test
-    fun `grabmail API discovers public domains, keeps sticky proxy, rotates on 429, and supports proxy ON OFF toggle`() = runBlocking {
+    fun `grabmail API discovers free domains, passes mailbox param on message detail, prefers login code over signup confirm, rotates on 429, and supports proxy ON OFF toggle`() = runBlocking {
         var mailboxPolls = 0
         var injected429 = false
         val mockClient = OkHttpClient.Builder()
@@ -325,34 +325,65 @@ class AutomationReliabilityRobolectricTest {
                     }
                 }
 
+                // Enforce real GrabMail.io contract: /api/v1/message/{id} returns 400 without ?mailbox=
+                if (url.startsWith(TempMailClient.MESSAGE_URL) && !url.contains("mailbox=")) {
+                    return@Interceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(400)
+                        .message("Bad Request")
+                        .body("{\"error\":\"invalid_address\"}".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+
                 val json = when {
                     url.startsWith(TempMailClient.PICKER_URL) -> JSONObject().apply {
-                        put("public", JSONArray().put("grabmail.io").put("mixozia.com").put("linqmail.com"))
+                        put("free", JSONArray().put("grabmail.io").put("linqmail.com").put("mixozia.com"))
                     }.toString()
-                    url.startsWith(TempMailClient.MESSAGE_URL) -> JSONObject().apply {
-                        put("id", "gm_901")
-                        put("from", "Muse AI <noreply@muse.ai>")
-                        put("subject", "Sign in to Muse AI")
-                        put("html", "<p>Your Muse verification code is <strong>776655</strong></p>")
+                    url.startsWith("${TempMailClient.MESSAGE_URL}/gm_signup") -> JSONObject().apply {
+                        put("id", "gm_signup")
+                        put("from", "notification@email.meta.com")
+                        put("from_name", "Meta")
+                        put("subject", "Confirm your email address for your new Meta account")
+                        put("text", "Please confirm your email address for your new Meta account.\nConfirmation code\n877102")
+                    }.toString()
+                    url.startsWith("${TempMailClient.MESSAGE_URL}/gm_login") -> JSONObject().apply {
+                        put("id", "gm_login")
+                        put("from", "notification@email.meta.com")
+                        put("from_name", "Meta")
+                        put("subject", "Use code 320684 to log in")
+                        put("text", "Hi Logan Foster, You can log in to your Meta account by entering the following code. Login code 320684")
                     }.toString()
                     url.startsWith(TempMailClient.MAILBOX_URL) -> {
                         mailboxPolls++
                         if (mailboxPolls <= 1) {
                             // Initial empty inbox verification
                             JSONObject()
-                                .put("address", "alexmiller@grabmail.io")
+                                .put("address", "lucaswalker@grabmail.io")
                                 .put("count", 0)
                                 .put("messages", JSONArray())
                                 .toString()
                         } else {
+                            // Mirrors real GrabMail inbox: signup confirmation arrived earlier, then Meta/Muse login code arrived
+                            val arr = JSONArray()
+                                .put(JSONObject().apply {
+                                    put("id", "gm_login")
+                                    put("from", "notification@email.meta.com")
+                                    put("from_name", "Meta")
+                                    put("subject", "Use code 320684 to log in")
+                                    put("preview", "Hi Logan Foster, You can log in to your Meta account by entering the following code. Login code 320684")
+                                })
+                                .put(JSONObject().apply {
+                                    put("id", "gm_signup")
+                                    put("from", "notification@email.meta.com")
+                                    put("from_name", "Meta")
+                                    put("subject", "Confirm your email address for your new Meta account")
+                                    put("preview", "Please confirm your email address. Hi Logan Foster...")
+                                })
                             JSONObject()
-                                .put("address", "alexmiller@grabmail.io")
-                                .put("count", 1)
-                                .put("messages", JSONArray().put(JSONObject().apply {
-                                    put("id", "gm_901")
-                                    put("from", "Muse AI <noreply@muse.ai>")
-                                    put("subject", "Sign in to Muse AI")
-                                }))
+                                .put("address", "lucaswalker@grabmail.io")
+                                .put("count", 2)
+                                .put("messages", arr)
                                 .toString()
                         }
                     }
@@ -372,7 +403,7 @@ class AutomationReliabilityRobolectricTest {
         assertEquals(26, client.proxyCount())
         assertTrue(client.isProxyEnabled())
 
-        // 1. Create real GrabMail session via /api/v1/picker + /api/v1/mailbox
+        // 1. Create real GrabMail session via /api/v1/picker ("free") + /api/v1/mailbox
         val session = client.generateRealTempMailForAttempt(attempt = 0)
         assertFalse(session.email.endsWith("@llsz.xyz"))
         assertFalse(session.email.startsWith("meta"))
@@ -385,13 +416,13 @@ class AutomationReliabilityRobolectricTest {
         assertEquals(stickyBefore429, boundEntry)
         assertNotNull(proxiedOkHttp.proxy)
 
-        // 3. Polling encounters HTTP 429 -> automatically rotates to a DIFFERENT proxy and returns OTP 776655
+        // 3. Polling encounters HTTP 429 -> rotates proxy, passes ?mailbox= on /api/v1/message, and returns 320684 (not 877102)
         val otp = client.waitForCode(
             email = session.email,
-            timeoutMs = 5_000L,
+            timeoutMs = 8_000L,
             serviceFilter = TempMailClient.MailServiceFilter.MUSE_ONLY
         )
-        assertEquals("776655", otp)
+        assertEquals("320684", otp)
         assertTrue("Expected 429 to be encountered and retried", injected429)
         val stickyAfter429 = client.proxyPool.currentStickyProxy(session.email)
         assertNotNull(stickyAfter429)

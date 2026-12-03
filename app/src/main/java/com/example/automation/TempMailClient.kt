@@ -69,7 +69,9 @@ class TempMailClient(
         )
         private const val PICKER_CACHE_TTL_MS = 5 * 60_000L
         private const val DEFAULT_POLL_INTERVAL_MS = 1_100L
-        private const val MUSE_META_FALLBACK_GRACE_MS = 14_000L
+        private const val MUSE_LOGIN_CODE_GRACE_MS = 2_500L
+        private const val MUSE_META_FALLBACK_GRACE_MS = 4_000L
+        private const val MUSE_SIGNUP_CONFIRM_FALLBACK_MS = 25_000L
         private const val MAX_RETRIES = 4
         private val CONTEXTUAL_CODE_REGEX = Regex(
             "(?:code(?:\\s+is)?|otp|passcode|login\\s+code|sign[-\\s]?in\\s+code|one[-\\s]?time\\s+(?:code|passcode)|verification(?:\\s+code)?|confirm(?:ation)?(?:\\s+code)?|6[-\\s]?digit\\s+code(?:\\s+is)?|fb[-:\\s]|pin)[:\\s#-]*(\\d{6}|\\d{3}[\\s-]\\d{3})\\b",
@@ -162,6 +164,9 @@ class TempMailClient(
                                 message = "HTTP $code from GrabMail API"
                             )
                         }
+                        if (code in listOf(400, 401, 403, 404)) {
+                            throw NonRetryableHttpException("HTTP $code ${resp.message} for $url")
+                        }
                         if (!resp.isSuccessful) {
                             throw IllegalStateException("HTTP $code ${resp.message} for $url")
                         }
@@ -170,6 +175,8 @@ class TempMailClient(
                 }
                 return bodyString
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: NonRetryableHttpException) {
                 throw e
             } catch (e: Throwable) {
                 lastError = e
@@ -218,7 +225,8 @@ class TempMailClient(
         }
         when (parsed) {
             is JSONObject -> {
-                val arr = parsed.optJSONArray("public")
+                val arr = parsed.optJSONArray("free")
+                    ?: parsed.optJSONArray("public")
                     ?: parsed.optJSONArray("domains")
                     ?: parsed.optJSONArray("data")
                 if (arr != null) {
@@ -403,8 +411,12 @@ class TempMailClient(
     private fun listEndpointFor(email: String): String =
         "$MAILBOX_URL?address=${enc(email)}"
 
-    private fun detailEndpointFor(mailId: String): String =
-        "$MESSAGE_URL/${enc(mailId)}"
+    private fun detailEndpointFor(mailId: String, email: String): String =
+        if (email.isNotBlank()) {
+            "$MESSAGE_URL/${enc(mailId)}?mailbox=${enc(email)}"
+        } else {
+            "$MESSAGE_URL/${enc(mailId)}"
+        }
 
     suspend fun getInboxMailIds(
         email: String,
@@ -433,7 +445,7 @@ class TempMailClient(
         isAborted: () -> Boolean
     ): JSONObject? {
         val raw = fetchJsonWithRetry(
-            url = detailEndpointFor(mailId),
+            url = detailEndpointFor(mailId, email),
             stickyKey = email,
             maxRetries = MAX_RETRIES,
             isAborted = isAborted
@@ -509,14 +521,20 @@ class TempMailClient(
                     }
                 }
 
-                // Pass 2: Strict non-conflicting fallback only
+                val elapsedMs = System.currentTimeMillis() - pollStartMs
+
+                // Pass 2: Strict non-conflicting fallback + Meta Login Code ('Use code XXXXXX to log in') used by Muse AI
                 for (item in freshItems) {
                     val id = mailIdOf(item)
                     val (detail, fetchedOk) = getFullDetail(item)
                     val code = extractSixDigitCode(detail)
                     val allowFallback = when (serviceFilter) {
                         MailServiceFilter.ANY -> true
-                        MailServiceFilter.MUSE_ONLY -> !hasMetaSignal(detail) && isGenericOtpEmail(detail)
+                        MailServiceFilter.MUSE_ONLY ->
+                            (!hasMetaSignal(detail) && isGenericOtpEmail(detail)) ||
+                                (elapsedMs >= MUSE_LOGIN_CODE_GRACE_MS &&
+                                    isMetaLoginCodeMail(detail) &&
+                                    !isMetaSignupConfirmMail(detail))
                         MailServiceFilter.META_ONLY -> !hasMuseSignal(detail) && isGenericOtpEmail(detail)
                     }
                     if (allowFallback && code != null) {
@@ -527,13 +545,25 @@ class TempMailClient(
                     }
                 }
 
-                // Pass 3: Muse AI (muse.ai) is a Meta product and often dispatches signup OTPs via Meta mailers.
-                // After the strict isolation grace window, accept any brand-new target/OTP email not in excludeIds.
+                // Pass 3: Muse AI (muse.ai) is a Meta product and dispatches login/signup OTPs via Meta mailers.
+                // Prefer non-signup-confirm emails first, only falling back to signup confirm after extended grace.
                 if (serviceFilter == MailServiceFilter.MUSE_ONLY &&
-                    System.currentTimeMillis() - pollStartMs >= MUSE_META_FALLBACK_GRACE_MS
+                    elapsedMs >= MUSE_META_FALLBACK_GRACE_MS
                 ) {
-                    for (item in freshItems) {
+                    val prioritized = freshItems.sortedBy { item ->
+                        val cached = detailCache[mailIdOf(item)]?.first ?: item
+                        when {
+                            hasMuseSignal(cached) -> 0
+                            isMetaLoginCodeMail(cached) -> 1
+                            !isMetaSignupConfirmMail(cached) -> 2
+                            else -> 3
+                        }
+                    }
+                    for (item in prioritized) {
                         val (detail, _) = getFullDetail(item)
+                        if (isMetaSignupConfirmMail(detail) && elapsedMs < MUSE_SIGNUP_CONFIRM_FALLBACK_MS) {
+                            continue
+                        }
                         if (isTargetServiceMail(detail) || isGenericOtpEmail(detail)) {
                             extractSixDigitCode(detail)?.let { return it }
                         }
@@ -590,6 +620,7 @@ class TempMailClient(
         mail.optString("from_name"),
         mail.optString("sender"),
         mail.optString("subject"),
+        mail.optString("preview"),
         mail.optString("text"),
         stripHtml(mail.optString("html")),
         mail.optString("body")
@@ -637,6 +668,8 @@ class TempMailClient(
         return combined.contains("one-time") ||
             combined.contains("passcode") ||
             combined.contains("login code") ||
+            combined.contains("to log in") ||
+            combined.contains("log in to your meta") ||
             combined.contains("sign-in code") ||
             combined.contains("verification code") ||
             combined.contains("confirmation code") ||
@@ -644,6 +677,23 @@ class TempMailClient(
             combined.contains("6-digit code") ||
             combined.contains("confirm your account") ||
             combined.contains("code to sign up")
+    }
+
+    internal fun isMetaLoginCodeMail(mail: JSONObject): Boolean {
+        if (isMetaSignupConfirmMail(mail)) return false
+        val combined = buildNormalizedMailAll(mail)
+        return combined.contains("login code") ||
+            combined.contains("to log in") ||
+            combined.contains("log in to your meta") ||
+            combined.contains("sign-in code") ||
+            combined.contains("sign in to muse")
+    }
+
+    internal fun isMetaSignupConfirmMail(mail: JSONObject): Boolean {
+        if (hasMuseSignal(mail)) return false
+        val combined = buildNormalizedMailAll(mail)
+        return combined.contains("confirm your email address") ||
+            combined.contains("for your new meta account")
     }
 
     internal fun matchesServiceFilter(mail: JSONObject, filter: MailServiceFilter): Boolean {
@@ -688,6 +738,7 @@ class TempMailClient(
     internal fun extractSixDigitCode(mail: JSONObject): String? {
         val candidates = listOf(
             mail.optString("subject"),
+            mail.optString("preview"),
             mail.optString("text"),
             mail.optString("body"),
             stripHtml(mail.optString("html"))
@@ -737,6 +788,8 @@ class TempMailClient(
         }
         return null
     }
+
+    private class NonRetryableHttpException(message: String) : RuntimeException(message)
 
     private class RateLimitHttpException(
         val code: Int,
